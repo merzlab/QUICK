@@ -23,6 +23,7 @@ share/
 DnC_Test_Runs/
 DnC_Legacy_Code/
 DnC_Planing/
+DnC_MM_Coulomb/
 build_serial/
 install_serial/
 build_mpi/

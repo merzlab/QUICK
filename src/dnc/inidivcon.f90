@@ -51,7 +51,10 @@ subroutine inidivcon(natomsaved)
   use quick_method_module, only: quick_method
   use quick_molspec_module, only: quick_molspec, natom, xyz
   use quick_files_module, only: iOutFile, iPDBFile, PDBFileName, &
-                                 iFragPreFile, iFragPostFile, fragPreFileName, fragPostFileName
+                                 iFragPreFile, iFragPostFile, fragPreFileName, fragPostFileName, &
+                                 iMmChgFile, mmChgFileName
+  use quick_mm_embed_module, only: mm_embed_read, mm_embed_alloc_scratch, mm_embed_report, &
+                                   mm_embed_check_order
   use quick_mfcc_module, only: Ftmp, linetmp
   use quick_mpi_module, only: master
 #if defined(MPIV)
@@ -66,6 +69,8 @@ subroutine inidivcon(natomsaved)
   double precision :: dis, rmin
   integer :: i, icc, ii, iiii, io, itemp, itt, j, j2, jblockatom, jj, jnum, &
              jtemp, jtt, jtt2, k1, k2, kk, m1, m2, m10, m20, nntemp, iblockatom
+
+  integer :: mmierr                           ! MMEMBED charge-file/partition status
 
   double precision rbuffer1,rbuffer2
 
@@ -1137,6 +1142,55 @@ subroutine inidivcon(natomsaved)
         endif
      endif
 #endif
+  endif
+
+  !===================================================================
+  ! STEP 6. MM embedding charges (MMEMBED), if requested
+  !===================================================================
+  ! Placed here because it needs dcsub/dcsubn/np in their FINAL state --
+  ! after fragment elimination and after the STEP 4 broadcast -- so the
+  ! QM/MM split is taken against the same subsystem lists that divideS
+  ! and Odivided slice against. Every rank reads the file: it is one
+  ! number per atom, so broadcasting it would cost more than re-reading,
+  ! and having every rank hold the full array keeps the later
+  ! per-fragment list construction rank-local.
+  !
+  ! Without MMEMBED nothing here runs and standard DnC is unaffected.
+  if (quick_method%mmembed) then
+     mmierr = 0
+
+     ! Ordering first: a charge list read against a permuted geometry is
+     ! worse than no charge list, because it converges to a wrong answer
+     ! instead of failing. Master only -- it reads the pdb, and every rank
+     ! would otherwise race on the same unit.
+     if (master) then
+        call mm_embed_check_order(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'MMEMBED cannot run on this atom ordering.')
+           call quick_exit(iOutFile,1)
+        endif
+     endif
+
+     call mm_embed_read(iMmChgFile, mmChgFileName, natom, iOutFile, mmierr)
+     if (mmierr /= 0) then
+        call PrtErr(iOutFile,'Could not read the MM embedding charge file.')
+        call quick_exit(iOutFile,1)
+     endif
+
+     call mm_embed_alloc_scratch(natom, mmierr)
+     if (mmierr /= 0) then
+        call PrtErr(iOutFile,'Could not allocate the MM embedding scratch arrays.')
+        call quick_exit(iOutFile,1)
+     endif
+
+     if (master) then
+        call mm_embed_report(iOutFile, mmierr)
+        call flush(iOutFile)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'The MM embedding QM/MM partition failed its consistency checks.')
+           call quick_exit(iOutFile,1)
+        endif
+     endif
   endif
 
   !===================================================================

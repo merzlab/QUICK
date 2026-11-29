@@ -50,6 +50,8 @@ module quick_files_module
     character(len=80) :: mfccRptXyzFileName = ''
     ! User-supplied per-residue charge overrides, read when MFCCCHG is given.
     character(len=80) :: mfccChgFileName = ''
+    ! User-supplied per-atom MM embedding charges, read when MMEMBED is given.
+    character(len=80) :: mmChgFileName = ''
 
 
     ! Basis set and directory
@@ -87,6 +89,7 @@ module quick_files_module
     integer :: iMfccXyzFile   = MFCCXYZFILEHANDLE    ! MFCC fragments and caps
     integer :: iMfccRptXyzFile = MFCCRPTXYZFILEHANDLE ! the same, repeats collapsed (RPT)
     integer :: iMfccChgFile   = MFCCCHGFILEHANDLE    ! per-residue charge overrides (MFCCCHG)
+    integer :: iMmChgFile     = MMCHGFILEHANDLE      ! per-atom MM embedding charges (MMEMBED)
 
 
     logical :: fexist = .false.         ! Check if file exists
@@ -158,6 +161,7 @@ module quick_files_module
         mfccXyzFileName = trim(adjustl(baseinFileName)) // '_mfcc.xyz'
         mfccRptXyzFileName = trim(adjustl(baseinFileName)) // '_mfcc_RPT.xyz'
         mfccChgFileName = trim(adjustl(baseinFileName)) // '.charges'
+        mmChgFileName = trim(adjustl(baseinFileName)) // '.mmchg'
     end subroutine
 
 

@@ -116,6 +116,8 @@ module quick_method_module
         logical :: mfccfrag = .false.  ! fragment only, no SCF and no guess (MFCCFRAG)
         logical :: mfccrpt = .false.   ! reuse one SCF per repeated species (MFCC RPT)
         logical :: mfccchg = .false.   ! read per-residue charge overrides (MFCCCHG)
+        logical :: mmembed = .false.   ! MM-embedded Coulomb DnC variant (MMEMBED)
+        logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
 
@@ -301,6 +303,8 @@ module quick_method_module
             call MPI_BCAST(self%mfccfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mfccrpt,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mfccchg,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmembed,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%densdiis,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%ifragbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%iSG,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -472,6 +476,8 @@ module quick_method_module
             if (self%mfccfrag) write(io,'(" MFCC FRAGMENTATION ONLY: NO SCF, NO INITIAL GUESS ")')
             if (self%mfccrpt) write(io,'(" REUSE ONE MFCC FRAGMENT SCF PER REPEATED SPECIES (RPT) ")')
             if (self%mfccchg) write(io,'(" PER-RESIDUE CHARGE OVERRIDES FROM <stem>.charges (MFCCCHG) ")')
+            if (self%mmembed) write(io,'(" MM-EMBEDDED COULOMB DIVIDE AND CONQUER (MMEMBED), CHARGES FROM <stem>.mmchg ")')
+            if (self%dncfrag) write(io,'(" DIVIDE AND CONQUER FRAGMENTATION ONLY: NO SCF ")')
             if (self%densdiis) write(io,'(" DIIS ON THE DENSITY RESIDUAL (DIVIDE AND CONQUER) ")')
 
             if (self%FMM)  write(io,'(" FAST MULTIPOLE METHOD = TRUE ")')
@@ -673,6 +679,32 @@ module quick_method_module
             ! benzamidine's amidinium carries a +1, and at charge 0 that
             ! fragment has an odd electron count and cannot be solved at all.
             if (found_keyword(keyWD,'MFCCCHG'))    self%mfccchg=.true.
+            ! MMEMBED selects the MM-embedded Coulomb variant of divide and
+            ! conquer: two-electron integrals only within each fragment's own
+            ! core+buffer, with everything outside it represented by fixed MM
+            ! point charges read from <stem>.mmchg. Without the keyword QUICK
+            ! runs standard DnC and none of this code is reached.
+            !
+            ! Stage 1 (current) reads the charges and validates the
+            ! per-fragment QM/MM partition only; no SCF quantity is affected
+            ! yet. See DnC_MM_Coulomb/DESIGN_DnC_MM_Embedded_ERI.md.
+            if (found_keyword(keyWD,'MMEMBED'))    self%mmembed=.true.
+            ! Fragment and stop, the divide-and-conquer counterpart of
+            ! MFCCFRAG. Builds the DnC core/buffer subsystems, writes their
+            ! geometries and stops before the SCF, so the partitioning can be
+            ! inspected for seconds on a system that would otherwise take
+            ! hours. FRAGXYZ comes along because seeing the subsystems is the
+            ! whole point.
+            !
+            ! DIVCON is NOT implied: the fragmentation basis (ATOMBASIS /
+            ! RESIDUEBASIS / NHAB) is chosen inside the DIVCON block, so
+            ! turning DivCon on from here would silently pick the default
+            ! basis instead of the one asked for. check() reports the keyword
+            ! as ignored if DIVCON is missing.
+            if (found_keyword(keyWD,'DNCFRAG')) then
+                self%dncfrag=.true.
+                self%fragxyz=.true.
+            endif
             if (found_keyword(keyWD,'DENSDIIS'))   self%densdiis=.true.
             if (found_keyword(keyWD,'FMM'))        self%FMM=.true.
             if (found_keyword(keyWD,'MP2'))        self%MP2=.true.
@@ -1150,6 +1182,8 @@ module quick_method_module
             self%mfccfrag = .false.    ! fragment only, no SCF (MFCCFRAG)
             self%mfccrpt = .false.     ! reuse one SCF per repeated species (MFCC RPT)
             self%mfccchg = .false.     ! per-residue charge overrides (MFCCCHG)
+            self%mmembed = .false.     ! MM-embedded Coulomb DnC variant (MMEMBED)
+            self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
 
@@ -1250,6 +1284,19 @@ module quick_method_module
             if (self%mfccchg .and. .not.self%MFCC) then
                 call PrtWrn(io,"MFCCCHG ONLY APPLIES TO THE MFCC GUESS AND IS IGNORED WITHOUT THE MFCC KEYWORD")
                 self%mfccchg = .false.
+            endif
+
+            ! The MM embedding partition is defined by the DnC fragment
+            ! core/buffer lists, so without DIVCON there is nothing to
+            ! partition against and the keyword cannot mean anything.
+            if (self%mmembed .and. .not.self%DivCon) then
+                call PrtWrn(io,"MMEMBED ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
+                self%mmembed = .false.
+            endif
+
+            if (self%dncfrag .and. .not.self%DivCon) then
+                call PrtWrn(io,"DNCFRAG ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
+                self%dncfrag = .false.
             endif
 
             ! OPT not available for MP2

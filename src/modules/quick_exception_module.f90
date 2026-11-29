@@ -191,6 +191,20 @@ contains
               &diagonalization is the usual way to reach. See the MAT_DIAG message above for &
               &the solver info code and the matrix dimension.'
 
+    case(50)
+      msg='The MM embedding charge list (MMEMBED) could not be used. Either the file was &
+              &missing or unparseable, it did not hold exactly one charge per atom, or the &
+              &per-fragment QM/MM partition failed its consistency checks. The message above &
+              &says which. A count mismatch almost always means the charges were generated &
+              &in pdb order rather than QUICK internal order, which with MFCC differ.'
+
+    case(51)
+      msg='MMEMBED was given an atom ordering QUICK cannot use as supplied: either the atoms &
+              &had to be reordered internally, or the input geometry and the pdb are not the &
+              &same atoms in the same order. Because the .mmchg charge list is positional, &
+              &running anyway would place every charge on the wrong atom and still converge. &
+              &The message above says which case applies and how to regenerate the inputs.'
+
     case default
       msg='Unknown error.'
 
