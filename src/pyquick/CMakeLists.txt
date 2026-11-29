@@ -83,15 +83,18 @@ execute_process(
 #
 #      serial   libquick             always            import pyquick
 #      mpi      libquick_mpi         -DMPI=TRUE        import pyquick.mpi
-#      gpu      libquick_cuda/_hip   -DCUDA/-DHIP      import pyquick.gpu
-#      gpu_mpi  libquick_mpi_cuda    both              import pyquick.gpu_mpi
+#      cuda      libquick_cuda       -DCUDA            import pyquick.cuda
+#      cuda_mpi  libquick_mpi_cuda   -DCUDA -DMPI      import pyquick.cuda_mpi
+#      hip       libquick_hip        -DHIP             import pyquick.hip
+#      hip_mpi   libquick_mpi_hip    -DHIP -DMPI       import pyquick.hip_mpi
 #
 #    pyquick.f90 carries its GPU and MPI code inside #if guards (mirroring
 #    main.f90), so an engine differs from the serial one only in its defines,
 #    the .mod directory of its library (where the gpu_* and MPI interfaces
-#    live), the library it links, and the CUDA/MPI link arguments.  GPU covers
-#    both the cuda and hip backends: HIP=TRUE flips QUICK_GPU_TARGET_NAME to
-#    "hip" and QUICK_GPU_PLATFORM to "HIP".
+#    live), the library it links, and the CUDA/MPI link arguments.  A build makes
+#    the cuda or the hip engines, never both: HIP=TRUE flips
+#    QUICK_GPU_TARGET_NAME (the engine name) to "hip" and QUICK_GPU_PLATFORM
+#    to "HIP".
 #
 #    -cpp and -I<src/util> are unconditional: the guards must be *evaluated*
 #    even on the CPU build (where they evaluate to nothing), and preprocessing
@@ -219,7 +222,7 @@ if(MPI)
     _pyquick_add_engine(mpi libquick_mpi quick_mpi mpi " -DMPIV" FALSE TRUE)
 endif()
 if(CUDA)
-    _pyquick_add_engine(gpu libquick_${QUICK_GPU_TARGET_NAME} quick_${QUICK_GPU_TARGET_NAME}
+    _pyquick_add_engine(${QUICK_GPU_TARGET_NAME} libquick_${QUICK_GPU_TARGET_NAME} quick_${QUICK_GPU_TARGET_NAME}
         ${QUICK_GPU_TARGET_NAME} " -DGPU -D${QUICK_GPU_PLATFORM}" TRUE FALSE)
 endif()
 if(CUDA AND MPI)
@@ -227,7 +230,7 @@ if(CUDA AND MPI)
     # quick.cuda.MPI. libquick_mpi_cuda is a copy of libquick_mpi with the GPU
     # sources, so MPIV holds there too and pyquick's CPU-MPI blocks apply
     # unchanged; MPIV_GPU adds the per-rank device start-up and the uploads.
-    _pyquick_add_engine(gpu_mpi libquick_mpi_${QUICK_GPU_TARGET_NAME}
+    _pyquick_add_engine(${QUICK_GPU_TARGET_NAME}_mpi libquick_mpi_${QUICK_GPU_TARGET_NAME}
         quick_mpi_${QUICK_GPU_TARGET_NAME} mpi_${QUICK_GPU_TARGET_NAME}
         " -DMPIV -DMPIV_GPU -D${QUICK_GPU_PLATFORM}_MPIV" TRUE TRUE)
 endif()
@@ -247,6 +250,8 @@ install(FILES
             "${CMAKE_SOURCE_DIR}/src/pyquick/_api.py"
             "${CMAKE_SOURCE_DIR}/src/pyquick/serial.py"
             "${CMAKE_SOURCE_DIR}/src/pyquick/mpi.py"
-            "${CMAKE_SOURCE_DIR}/src/pyquick/gpu.py"
-            "${CMAKE_SOURCE_DIR}/src/pyquick/gpu_mpi.py"
+            "${CMAKE_SOURCE_DIR}/src/pyquick/cuda.py"
+            "${CMAKE_SOURCE_DIR}/src/pyquick/cuda_mpi.py"
+            "${CMAKE_SOURCE_DIR}/src/pyquick/hip.py"
+            "${CMAKE_SOURCE_DIR}/src/pyquick/hip_mpi.py"
         DESTINATION lib/pyquick)

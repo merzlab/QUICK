@@ -1136,15 +1136,17 @@ check_mpi_gpu_mismatch()
 
 
 # Function to print the pyquick engine (PYQUICK_MODE) matching the current
-# build type: serial, mpi, gpu or gpu_mpi.
+# build type: serial, mpi, cuda, cuda_mpi, hip or hip_mpi.
 #
 # arguments: (none)
 pyquick_mode()
 {
     case "$buildtype" in
       mpi)              echo 'mpi' ;;
-      cuda|hip)         echo 'gpu' ;;
-      cudampi|hipmpi)   echo 'gpu_mpi' ;;
+      cuda)             echo 'cuda' ;;
+      hip)              echo 'hip' ;;
+      cudampi)          echo 'cuda_mpi' ;;
+      hipmpi)           echo 'hip_mpi' ;;
       *)                echo 'serial' ;;
     esac
 }

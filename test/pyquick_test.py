@@ -16,7 +16,8 @@ import os
 import sys
 
 MODULES = {'serial': 'pyquick', 'mpi': 'pyquick.mpi',
-           'gpu': 'pyquick.gpu', 'gpu_mpi': 'pyquick.gpu_mpi'}
+           'cuda': 'pyquick.cuda', 'cuda_mpi': 'pyquick.cuda_mpi',
+           'hip': 'pyquick.hip', 'hip_mpi': 'pyquick.hip_mpi'}
 MODE = os.environ.get('PYQUICK_MODE', 'serial')
 
 WATER = """

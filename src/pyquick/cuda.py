@@ -1,10 +1,10 @@
 """
-pyquick with the GPU engine (libquick_cuda or libquick_hip): one GPU.
+pyquick with the CUDA engine (libquick_cuda): one NVIDIA GPU.
 """
 
 from . import _api
 
-_api._bind('gpu')
+_api._bind('cuda')
 
 from ._api import *
 from ._api import __all__

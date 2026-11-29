@@ -5,8 +5,10 @@ The import picks the engine:
 
     import pyquick                  serial (loads on first use)
     import pyquick.mpi as pyquick   MPI: one calculation on all ranks
-    import pyquick.gpu as pyquick   one GPU
-    import pyquick.gpu_mpi as pyquick   one GPU per MPI rank
+    import pyquick.cuda as pyquick      one NVIDIA GPU
+    import pyquick.cuda_mpi as pyquick  one NVIDIA GPU per MPI rank
+    import pyquick.hip as pyquick       one AMD GPU
+    import pyquick.hip_mpi as pyquick   one AMD GPU per MPI rank
     import pyquick.serial as pyquick    serial, also under mpiexec (task farming)
 
 Every engine has the same API: PyQuick, Result, Job, read_xyz and the
@@ -47,7 +49,7 @@ def _bind_serial():
         if nranks > 1:
             raise ImportError(
                 f"running under mpiexec with {nranks} ranks, but import pyquick is the "
-                f"serial engine; use import pyquick.mpi (or pyquick.gpu_mpi), or "
+                f"serial engine; use import pyquick.mpi (or pyquick.cuda_mpi / pyquick.hip_mpi), or "
                 f"import pyquick.serial to run serial on every rank")
     _api._bind('serial')
 

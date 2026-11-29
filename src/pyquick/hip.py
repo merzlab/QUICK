@@ -1,15 +1,10 @@
 """
-pyquick with the GPU + MPI engine (libquick_mpi_cuda or _hip): one GPU per rank.
-
-    mpiexec -n 2 python -m mpi4py script.py
-
-Rank r uses visible GPU r % count.  Needs mpi4py, built against the same MPI
-library as QUICK.
+pyquick with the HIP engine (libquick_hip): one AMD GPU.
 """
 
 from . import _api
 
-_api._bind('gpu_mpi')
+_api._bind('hip')
 
 from ._api import *
 from ._api import __all__

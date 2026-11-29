@@ -2,8 +2,9 @@
 The pyquick API (PyQuick, Result, Job), shared by every engine.
 
 pyquick ships up to four engines, each the same pyquick.f90 compiled against
-one QUICK library: serial (libquick), mpi (libquick_mpi), gpu (libquick_cuda
-or _hip) and gpu_mpi (libquick_mpi_cuda or _hip).  They live in
+one QUICK library: serial (libquick), mpi (libquick_mpi), cuda or hip
+(libquick_cuda or libquick_hip) and cuda_mpi or hip_mpi (libquick_mpi_cuda or
+libquick_mpi_hip).  They live in
 pyquick/_engines/<mode>/_pyquick*.so.  The import a script uses picks one (see
 pyquick/__init__.py), and _bind() attaches this module to it.  A process can
 use only one engine: QUICK keeps its state in Fortran module variables, and
@@ -21,7 +22,7 @@ __all__ = ['PyQuick', 'Result', 'Job', 'read_xyz',
            'mpi_enabled', 'gpu_enabled', 'mpi_rank', 'mpi_size']
 
 # The bound engine; set once by _bind().
-_MODE = None           # 'serial', 'mpi', 'gpu' or 'gpu_mpi'
+_MODE = None           # 'serial', 'mpi', 'cuda', 'cuda_mpi', 'hip' or 'hip_mpi'
 _mod = None            # the engine's Fortran module (_pyquick.pyquick)
 _MPI_BUILD = False
 _GPU_BUILD = False
@@ -29,10 +30,12 @@ _COMM = None
 
 # What each engine needs at configure time, for the "not available" message.
 _BUILT_WITH = {
-    'serial':  'the serial engine (reinstall pyquick)',
-    'mpi':     'MPI (-DMPI=TRUE)',
-    'gpu':     'GPU support (-DCUDA=TRUE or -DHIP=TRUE)',
-    'gpu_mpi': 'GPU + MPI (-DCUDA=TRUE or -DHIP=TRUE, with -DMPI=TRUE)',
+    'serial':   'the serial engine (reinstall pyquick)',
+    'mpi':      'MPI (-DMPI=TRUE)',
+    'cuda':     'CUDA (-DCUDA=TRUE)',
+    'cuda_mpi': 'CUDA + MPI (-DCUDA=TRUE -DMPI=TRUE)',
+    'hip':      'HIP (-DHIP=TRUE)',
+    'hip_mpi':  'HIP + MPI (-DHIP=TRUE -DMPI=TRUE)',
 }
 
 

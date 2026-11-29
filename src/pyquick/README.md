@@ -68,8 +68,10 @@ not build it.
 |---|---|---|
 | serial | always | `libquick` |
 | mpi | `-DMPI=TRUE` | `libquick_mpi` |
-| gpu | `-DCUDA=TRUE` or `-DHIP=TRUE` | `libquick_cuda` / `libquick_hip` |
-| gpu_mpi | both of the above | `libquick_mpi_cuda` / `libquick_mpi_hip` |
+| cuda | `-DCUDA=TRUE` | `libquick_cuda` |
+| cuda_mpi | `-DCUDA=TRUE -DMPI=TRUE` | `libquick_mpi_cuda` |
+| hip | `-DHIP=TRUE` | `libquick_hip` |
+| hip_mpi | `-DHIP=TRUE -DMPI=TRUE` | `libquick_mpi_hip` |
 
 ```bash
 mkdir build && cd build
@@ -122,8 +124,10 @@ The import picks the engine. Every engine has the same API.
 |---|---|---|
 | serial | `import pyquick` | `python3 script.py` |
 | mpi | `import pyquick.mpi as pyquick` | `mpiexec -n 4 python3 -m mpi4py script.py` |
-| gpu | `import pyquick.gpu as pyquick` | `python3 script.py` |
-| gpu_mpi | `import pyquick.gpu_mpi as pyquick` | `mpiexec -n 2 python3 -m mpi4py script.py` |
+| cuda | `import pyquick.cuda as pyquick` | `python3 script.py` |
+| cuda_mpi | `import pyquick.cuda_mpi as pyquick` | `mpiexec -n 2 python3 -m mpi4py script.py` |
+| hip | `import pyquick.hip as pyquick` | `python3 script.py` |
+| hip_mpi | `import pyquick.hip_mpi as pyquick` | `mpiexec -n 2 python3 -m mpi4py script.py` |
 
 * **One engine per process.** Importing a
   second engine raises `ImportError: pyquick is already using the mpi engine in this process`.
@@ -241,8 +245,9 @@ if comm.Get_rank() == 0:
 
 Running on GPUs
 ---------------
-`pyquick.gpu` uses one GPU, chosen with `CUDA_VISIBLE_DEVICES`. `pyquick.gpu_mpi` gives each
-MPI rank a GPU, as `quick.cuda.MPI` does; any MPI library works.
+`pyquick.cuda` (NVIDIA) and `pyquick.hip` (AMD) use one GPU, chosen with
+`CUDA_VISIBLE_DEVICES` or `HIP_VISIBLE_DEVICES`. `pyquick.cuda_mpi` and `pyquick.hip_mpi` give
+each MPI rank a GPU, as `quick.cuda.MPI` and `quick.hip.MPI` do; any MPI library works.
 
 ```bash
 CUDA_DEVICE_ORDER=PCI_BUS_ID CUDA_VISIBLE_DEVICES=0,1 mpiexec -n 2 python3 -m mpi4py my_script.py
