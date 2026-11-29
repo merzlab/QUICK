@@ -237,6 +237,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: 'libhdf5-dev'
             hdf5-restart-support: TRUE
+            python-version: '3.10'
+            numpy-version: '2.0'
           - os: 'ubuntu-22.04'
             compiler-type: 'GNU'
             mpi-type: 'OpenMPI'
@@ -248,6 +250,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: 'libhdf5-dev'
             hdf5-restart-support: TRUE
+            python-version: '3.11'
+            numpy-version: '2.0'
           - os: 'ubuntu-24.04'
             compiler-type: 'GNU'
             mpi-type: 'OpenMPI'
@@ -259,6 +263,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.12'
+            numpy-version: '2.0'
           - os: 'ubuntu-24.04'
             compiler-type: 'GNU'
             mpi-type: 'OpenMPI'
@@ -270,6 +276,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.12'
+            numpy-version: '2.1'
           - os: 'ubuntu-24.04'
             compiler-type: 'GNU'
             mpi-type: 'OpenMPI'
@@ -294,6 +302,8 @@ jobs:
             mpi-install: 'mpich libmpich-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.13'
+            numpy-version: '2.2'
           - os: 'ubuntu-24.04'
             compiler-type: 'CLANG'
             mpi-type: 'OpenMPI'
@@ -305,6 +315,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.11'
+            numpy-version: '2.0'
           - os: 'ubuntu-24.04'
             compiler-type: 'CLANG'
             mpi-type: 'OpenMPI'
@@ -316,6 +328,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.12'
+            numpy-version: '2.0'
           - os: 'ubuntu-24.04'
             compiler-type: 'INTELLLVM'
             mpi-type: 'Intel-MPI'
@@ -360,6 +374,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.13'
+            numpy-version: '2.2'
           - os: 'ubuntu-24.04-arm'
             compiler-type: 'GNU'
             mpi-type: 'MPICH'
@@ -371,6 +387,8 @@ jobs:
             mpi-install: 'mpich libmpich-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.13'
+            numpy-version: '2.2'
           - os: 'ubuntu-24.04-arm'
             compiler-type: 'CLANG'
             mpi-type: 'OpenMPI'
@@ -382,6 +400,8 @@ jobs:
             mpi-install: 'openmpi-bin openmpi-common libopenmpi-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+            python-version: '3.12'
+            numpy-version: '2.0'
           - os: 'macos-26'
             compiler-type: 'GNU'
             mpi-type: 'OpenMPI'
@@ -393,6 +413,8 @@ jobs:
             mpi-install: 'open-mpi'
             hdf5-install: 'hdf5'
             hdf5-restart-support: TRUE
+            python-version: '3.12'
+            numpy-version: '2.0'
           - os: 'macos-26'
             compiler-type: 'CLANG'
             mpi-type: 'OpenMPI'
@@ -405,6 +427,8 @@ jobs:
             mpi-install: 'open-mpi'
             hdf5-install: 'hdf5'
             hdf5-restart-support: TRUE
+            python-version: '3.12'
+            numpy-version: '2.1'
           - os: 'macos-15'
             compiler-type: 'GNU'
             mpi-type: 'OpenMPI'
@@ -416,6 +440,8 @@ jobs:
             mpi-install: 'open-mpi'
             hdf5-install: 'hdf5'
             hdf5-restart-support: TRUE
+            python-version: '3.13'
+            numpy-version: '2.2'
           - os: 'macos-15'
             compiler-type: 'CLANG'
             mpi-type: 'OpenMPI'

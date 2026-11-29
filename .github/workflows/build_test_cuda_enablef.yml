@@ -23,6 +23,8 @@ jobs:
             c-compiler: 'gcc'
             cxx-compiler: 'g++'
             fortran-compiler: 'gfortran'
+            python-version: '3.11'
+            numpy-version: '2.0'
 
     name: ${{ matrix.os }} - CUDA ${{ matrix.cuda-version }} - CMake - ${{ matrix.compiler-type }} - ${{ matrix.compiler-version }}
 
@@ -102,12 +104,28 @@ jobs:
           echo "Setting QUICK_USER_ARCH to: $GPU_ARCH"
           echo "QUICK_USER_ARCH=$GPU_ARCH" >> "$GITHUB_ENV"
 
+      - name: 'Set up Python for pyquick'
+        if: matrix.python-version
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 'Install numpy and pytest for pyquick'
+        if: matrix.python-version
+        run: |
+          python3 -m pip install "numpy==${{ matrix.numpy-version }}.*" meson ninja pytest
+
       - name: 'Configure CUDA Version'
         run: |
           mkdir build
+          # pyquick is built in jobs that set python-version
+          PYQUICK=""
+          if [ -n "${{ matrix.python-version }}" ]; then
+            PYQUICK="-DPYTHON=TRUE -DPython3_EXECUTABLE=$(which python3)"
+          fi
           cd build
           cmake .. -DCOMPILER=${{ matrix.compiler-type }} \
-            -DCUDA=TRUE -DQUICK_USER_ARCH=${{ env.QUICK_USER_ARCH }} -DCMAKE_INSTALL_PREFIX=$PWD/../install -DENABLEF=TRUE
+            -DCUDA=TRUE -DQUICK_USER_ARCH=${{ env.QUICK_USER_ARCH }} -DCMAKE_INSTALL_PREFIX=$PWD/../install -DENABLEF=TRUE $PYQUICK
 
       - name: 'Build and Install'
         run: |
