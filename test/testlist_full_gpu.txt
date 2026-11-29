@@ -187,4 +187,4 @@ chk_acetate_intermediate_step5_xyz      #CHK test: reading intermediate step 5 g
 chk_acetate_xyz_density                 #CHK test: writing/reading densities and coordinates
 chk_acetate_density                     #CHK test: writing/reading densities
 chk_acetate_unrestricted_density        #CHK test: unrestricted writing/reading densities
-pyquick_test                            #Python interface (pyquick): smoke test and core tests
+pyquick_test                            #Python interface (pyquick): smoke test and unit tests

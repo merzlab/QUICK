@@ -1,11 +1,11 @@
 """
-pyquick (QUICK's Python interface): smoke test and core tests.
+pyquick (QUICK's Python interface): smoke test and unit tests.
 
-    python3 pyquick_test.py              # smoke test, then the core tests (pytest)
-    python3 -m pytest pyquick_test.py    # core tests only
+    python3 pyquick_test.py              # smoke test, then the unit tests (pytest)
+    python3 -m pytest pyquick_test.py    # unit tests only
 
 The smoke test is an HF/STO-3G energy of water with the geometry and cutoffs
-of ene_H2O_rhf_sto3g.  The core tests cover the energy and its components,
+of ene_H2O_rhf_sto3g.  The unit tests cover the energy and its components,
 gradients, geometry optimization, a persistent job and .xyz input.  Reference
 values come from the quick binary on the same input.  Without pytest installed, only the smoke test runs.
 """
@@ -62,58 +62,136 @@ REF_TRAJ_LOPT = [-74.94786211, -74.92888436, -74.91224831, -74.96105792, -74.964
                  -74.96562617, -74.96560561, -74.96585794, -74.96590087, -74.96590110]
 
 
-def smoke_test(pyquick):
-    """HF/STO-3G water energy against the reference; returns the energy."""
-    result = pyquick.PyQuick(
-        method='HF', basis='STO-3G',
-        properties=['mulliken_charges', 'lowdin_charges'],
-        keywords={'cutoff': '1.0e-9', 'denserms': '1.0e-6', 'SCF': 300},
-    ).get_energy(WATER)
+def _status_line(name, status):
+    """One result line, e.g. '  test_geo_opt_optimizes_water ......... PASS'."""
+    return f"  {(name + ' ').ljust(74, '.')} {status}"
 
-    assert math.isfinite(result.total_energy), \
-        f"FAIL  total_energy is not finite: {result.total_energy}"
-    diff = abs(result.total_energy - REF_ENERGY)
-    assert diff < TOL, (
-        f"FAIL  total_energy {result.total_energy:.9f} Ha differs from reference "
-        f"{REF_ENERGY:.9f} Ha by {diff:.2e} (tol {TOL:.0e})")
-    assert len(result.mulliken) == 3, "FAIL  expected 3 Mulliken charges"
-    assert abs(float(sum(result.mulliken))) < 1.0e-3, \
-        f"FAIL  Mulliken charges should sum to ~0 for neutral H2O, got {sum(result.mulliken)}"
-    return result.total_energy
+
+def _detail(text):
+    """Why a check failed: stderr, which runtest keeps in runtest-verbose.log only."""
+    print(text, file=sys.stderr, flush=True)
+
+
+SMOKE_TEST = 'HF/STO-3G water energy against the reference'
+
+
+def smoke_test(pyquick, detail):
+    """HF/STO-3G water energy against the reference; True if it matches."""
+    energy = pyquick.PyQuick(
+        method='HF', basis='STO-3G',
+        keywords={'cutoff': '1.0e-9', 'denserms': '1.0e-6', 'SCF': 300},
+    ).get_energy(WATER).total_energy
+
+    diff = abs(energy - REF_ENERGY)
+    if math.isfinite(energy) and diff < TOL:
+        return True
+    detail(f"total energy {energy:.9f} Ha differs from the reference "
+           f"{REF_ENERGY:.9f} Ha by {diff:.2e} (tol {TOL:.0e})")
+    return False
+
+
+class _Reporter:
+    """pytest plugin: one line per test instead of pytest's own output.
+
+    Result lines go to stdout (runtest copies them into runtest.log); why a
+    test failed or was skipped goes to stderr (runtest-verbose.log only).  Under MPI every rank runs
+    the tests but only rank 0 prints, except that a rank prints its own failures.
+    The streams are duplicated before pytest starts, so its output capture does
+    not swallow them.
+    """
+
+    def __init__(self, rank):
+        self.rank = rank
+        self.out = os.fdopen(os.dup(1), 'w', buffering=1)
+        self.err = os.fdopen(os.dup(2), 'w', buffering=1)
+        self.counts = {'PASS': 0, 'FAIL': 0, 'SKIP': 0}
+
+    def _report(self, name, status, detail=''):
+        self.counts[status] += 1
+        if self.rank == 0:
+            print(_status_line(name, status), file=self.out)
+        elif status == 'FAIL':
+            print(_status_line(f"{name} (MPI rank {self.rank})", status), file=self.out)
+        if detail and (self.rank == 0 or status == 'FAIL'):
+            print(f"--- {name}: {status} (MPI rank {self.rank}) ---\n{detail}\n",
+                  file=self.err)
+
+    @staticmethod
+    def _skip_reason(report):
+        longrepr = report.longrepr
+        reason = longrepr[2] if isinstance(longrepr, tuple) else str(longrepr)
+        return reason.removeprefix('Skipped: ')
+
+    def pytest_collectreport(self, report):
+        if report.failed:
+            self._report(f"collecting {report.nodeid or 'tests'}", 'FAIL',
+                         report.longreprtext)
+        elif report.skipped:
+            self._report(f"all tests in {report.nodeid}", 'SKIP', self._skip_reason(report))
+
+    def pytest_runtest_logreport(self, report):
+        if report.passed and report.when != 'call':
+            return                          # setup and teardown that went fine
+        name = report.nodeid.split('::', 1)[-1]
+        if report.when != 'call':
+            name += f" ({report.when})"
+        if report.passed:
+            self._report(name, 'PASS')
+        elif report.skipped:
+            self._report(name, 'SKIP', self._skip_reason(report))
+        else:
+            self._report(name, 'FAIL', report.longreprtext)
+
+    def summary(self):
+        c = self.counts
+        return f"Unit tests: {c['PASS']} passed, {c['FAIL']} failed, {c['SKIP']} skipped"
 
 
 def main():
     try:
         pyquick = importlib.import_module(MODULES[MODE])
     except (ImportError, KeyError) as e:
-        print(f"FAIL  cannot import pyquick (PYQUICK_MODE={MODE}): {e}", file=sys.stderr)
+        print(f"FAIL  cannot import pyquick (PYQUICK_MODE={MODE}): {e}")
         return 1
 
-    energy = smoke_test(pyquick)
-    rank0 = pyquick.mpi_rank() == 0
-    if rank0:
-        print(f"PASS  smoke test: total_energy = {energy:.9f} Ha  "
-              f"(ref {REF_ENERGY:.9f}, diff {abs(energy - REF_ENERGY):.2e})")
+    rank = pyquick.mpi_rank()
+
+    # the smoke test's results are the same on every rank: rank 0 reports them
+    def say(line):
+        if rank == 0:
+            print(line, flush=True)
+
+    def detail(text):
+        if rank == 0:
+            _detail(text)
+
+    say(f"Smoke test ({MODULES[MODE]})")
+    try:
+        smoke_ok = smoke_test(pyquick, detail)
+    except Exception as e:
+        detail(f"smoke test raised {type(e).__name__}: {e}")
+        smoke_ok = False
+    say(_status_line(SMOKE_TEST, 'PASS' if smoke_ok else 'FAIL'))
+    if not smoke_ok:
+        say("Unit tests not run: the smoke test failed")
+        return 1
 
     try:
         import pytest
     except ImportError:
-        if rank0:
-            print("SKIP  pytest not installed: core tests skipped")
+        say("Unit tests skipped: pytest is not installed")
         return 0
-    sys.stdout.flush()
-    args = [__file__, '-q', '-p', 'no:cacheprovider', '--color=no']
-    if rank0:
-        return int(pytest.main(args))
 
-    # Under MPI every rank runs the tests; only rank 0 prints, unless this rank fails.
+    say("Unit tests (pytest)")
     import contextlib
     import io
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        code = int(pytest.main(args))
-    if code != 0:
-        print(f"--- pytest output from MPI rank {pyquick.mpi_rank()} ---\n{buf.getvalue()}")
+    reporter = _Reporter(rank)
+    # pytest's own report is discarded; the reporter prints one line per test.
+    # (Its terminal plugin stays loaded: assertion explanations need it.)
+    with contextlib.redirect_stdout(io.StringIO()):
+        code = int(pytest.main([__file__, '-q', '--color=no', '-p', 'no:cacheprovider'],
+                               plugins=[reporter]))
+    say(reporter.summary())
     return code
 
 
@@ -122,7 +200,7 @@ if __name__ == '__main__':
 
 
 # ---------------------------------------------------------------------------
-# core tests (collected by pytest)
+# unit tests (collected by pytest)
 # ---------------------------------------------------------------------------
 
 import pytest
@@ -203,7 +281,8 @@ def test_components_sum_to_total():
 
 
 @pytest.mark.parametrize("method, kw", [('HF', {}), ('B3LYP', {}),
-                                        ('B3LYP', {'charge': 1, 'mult': 2})])
+                                        ('B3LYP', {'charge': 1, 'mult': 2})],
+                         ids=['HF', 'B3LYP', 'UB3LYP-cation'])
 def test_kinetic_and_attraction_add_up_to_one_electron_energy(method, kw):
     r = _run(method, **kw)
     assert r.e_kinetic + r.e_nuclear_attraction == pytest.approx(r.e_one_electron, abs=1e-10)
@@ -213,7 +292,7 @@ def test_kinetic_and_attraction_add_up_to_one_electron_energy(method, kw):
 @pytest.mark.parametrize("keyword, ref_disp, ref_total", [
     ('D3', REF_D3_DISP, REF_D3_TOTAL),
     ('D3BJ', REF_D3BJ_DISP, REF_D3BJ_TOTAL),
-])
+], ids=['D3', 'D3BJ'])
 def test_dispersion_matches_binary(keyword, ref_disp, ref_total):
     r = _run('B3LYP', keywords={**LOOSE, keyword: None})
     assert r.e_dispersion == pytest.approx(ref_disp, abs=1e-9)

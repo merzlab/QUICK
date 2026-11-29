@@ -99,8 +99,20 @@ DO_PARALLEL="mpirun -np 2"
 ./runtest --mpi --python
 ```
 
-The summary shows `Python tests: 0/1 (failed/total)`; the test output is in
-`runtest-verbose.log`. 
+`runtest.log` lists each check with its result, and the summary shows
+`Python tests: 0/1 (failed/total)`:
+
+```
+Smoke test (pyquick)
+  HF/STO-3G water energy against the reference ............................. PASS
+Unit tests (pytest)
+  test_energy_matches_reference ............................................ PASS
+  ...
+  test_get_energy_from_xyz_file ............................................ PASS
+Unit tests: 22 passed, 0 failed, 0 skipped
+```
+
+The details of a failure are in `runtest-verbose.log`. 
 
 Choosing an engine
 ------------------

@@ -1184,12 +1184,14 @@ run_pyquick_test()
 
   # Run the Python test script with the engine matching this build type;
   # the MPI engines run under DO_PARALLEL, as quick.MPI does
-  rm -f "$1.py.tmp"
+  # stdout has one line per check (copied into the summary log), stderr the
+  # failure details (verbose log only)
+  rm -f "$1.py.tmp" "$1.py.err"
   export PYQUICK_MODE=`pyquick_mode`
   if [ $buildtype = 'mpi' ] || [ $buildtype = 'cudampi' ] || [ $buildtype = 'hipmpi' ] && [ $ismpirun = 'yes' ]; then
-    eval "$DO_PARALLEL python3 -m mpi4py $5/$1.py" > "$1.py.tmp" 2>&1
+    eval "$DO_PARALLEL python3 -m mpi4py $5/$1.py" > "$1.py.tmp" 2> "$1.py.err"
   else
-    python3 "$5/$1.py" > "$1.py.tmp" 2>&1
+    python3 "$5/$1.py" > "$1.py.tmp" 2> "$1.py.err"
   fi
   pyexe_ret="$?"
   unset PYQUICK_MODE
@@ -1197,14 +1199,19 @@ run_pyquick_test()
   lock_file "$7"
   echo "Test $3 of $4" >> "$7"
   echo "$2" >> "$7"
-  echo "Python test output (stdout/stderr):" >> "$7"
+  echo "Python test output (stdout):" >> "$7"
   cat "$1.py.tmp" >> "$7"
-  rm -f "$1.py.tmp"
+  if [ -s "$1.py.err" ]; then
+    echo "Python test output (stderr):" >> "$7"
+    cat "$1.py.err" >> "$7"
+  fi
   echo >> "$7"
   echo >> "$7"
   unlock_file "$7"
 
   lock_file "$6"
+  cat "$1.py.tmp" | tee -a "$6"
+  rm -f "$1.py.tmp" "$1.py.err"
   if [ "$pyexe_ret" -eq 0 ]; then
     echo "PASSED." | tee -a "$6"
   else
