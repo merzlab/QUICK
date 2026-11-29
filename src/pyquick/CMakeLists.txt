@@ -180,6 +180,10 @@ endmacro()
 #    the working directory).  MAKEFLAGS is cleared because a parallel make
 #    passes its jobserver to the ninja that f2py starts, without the file
 #    descriptors that go with it ("Could not initialize jobserver").
+#
+#    Compilers: meson picks its own from FC/CC or PATH, which can be another
+#    gfortran than QUICK's, and a gfortran cannot read another version's .mod
+#    files ("is not a GNU Fortran module file").  Hand it QUICK's compilers.
 # ---------------------------------------------------------------------------
 set(_PYQUICK_ENGINE_SOS "")
 
@@ -197,6 +201,7 @@ function(_pyquick_add_engine mode libtarget libname moddir defines use_cuda use_
     add_custom_command(
         OUTPUT  "${_so}"
         COMMAND ${CMAKE_COMMAND} -E env --unset=MAKEFLAGS --unset=MFLAGS
+                "FC=${CMAKE_Fortran_COMPILER}" "CC=${CMAKE_C_COMPILER}"
                 ${Python3_EXECUTABLE} -m numpy.f2py
                     --backend meson
                     -c "${CMAKE_SOURCE_DIR}/src/pyquick/pyquick.f90"
