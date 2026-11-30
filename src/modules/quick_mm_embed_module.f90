@@ -53,6 +53,24 @@ module quick_mm_embed_module
    public :: mm_embed_read, mm_embed_alloc_scratch, mm_embed_build_list
    public :: mm_embed_report, mm_embed_free
    public :: mm_embed_check_order
+   public :: mm_active_frag, mm_shell_in_frag, mm_embed_set_frag, mm_embed_clear_frag
+
+   !--------------------------------------------------------------------!
+   ! Fragment-restricted two-electron build.                            !
+   !                                                                    !
+   ! While mm_active_frag is non-zero the ERI driver (eri.fh) keeps a    !
+   ! quartet only when all four of its shells belong to that fragment's  !
+   ! subsystem, so the operator it accumulates is that fragment's own    !
+   ! rather than the whole system's. Zero means off, and every non-DnC   !
+   ! and non-MMEMBED run leaves it zero, so the extra test costs one     !
+   ! integer compare on a path that already evaluates six.               !
+   !                                                                    !
+   ! The mask is by SHELL, not atom, because that is what the ERI loops  !
+   ! index; mm_embed_set_frag translates the fragment's atom list once   !
+   ! per fragment instead of per quartet.                                !
+   !--------------------------------------------------------------------!
+   integer :: mm_active_frag = 0
+   logical, allocatable :: mm_shell_in_frag(:)
 
    ! Global per-atom MM charge, indexed by QUICK's internal atom index -- the
    ! same ordering as quick_molspec%xyz. With MFCC the internal ordering is the
@@ -607,6 +625,49 @@ contains
    end subroutine mm_embed_check_order
 
 
+   !--------------------------------------------------------------------!
+   ! Turn on the fragment restriction for fragment itt.                 !
+   !--------------------------------------------------------------------!
+   subroutine mm_embed_set_frag(itt, ierr)
+      use quick_divcon_module, only: np, dcsub, dcsubn, kshells, kshellf
+      use quick_basis_module, only: jshell
+      implicit none
+      integer, intent(in) :: itt
+      integer, intent(inout) :: ierr
+      integer :: j, k, iat, ialloc
+
+      if (.not.allocated(mm_shell_in_frag)) then
+         allocate(mm_shell_in_frag(jshell), stat=ialloc)
+         if (ialloc /= 0) then
+            ierr = 34
+            return
+         endif
+      endif
+
+      if (itt .lt. 1 .or. itt .gt. np) then
+         ierr = 54
+         return
+      endif
+
+      mm_shell_in_frag = .false.
+      do j = 1, dcsubn(itt)
+         iat = dcsub(itt,j)
+         do k = kshells(iat), kshellf(iat)
+            mm_shell_in_frag(k) = .true.
+         enddo
+      enddo
+
+      mm_active_frag = itt
+
+   end subroutine mm_embed_set_frag
+
+
+   subroutine mm_embed_clear_frag()
+      implicit none
+      mm_active_frag = 0
+   end subroutine mm_embed_clear_frag
+
+
    subroutine mm_embed_free()
       implicit none
 
@@ -614,6 +675,8 @@ contains
       if (allocated(mm_list_xyz)) deallocate(mm_list_xyz)
       if (allocated(mm_list_chg)) deallocate(mm_list_chg)
       if (allocated(mm_in_qm))    deallocate(mm_in_qm)
+      if (allocated(mm_shell_in_frag)) deallocate(mm_shell_in_frag)
+      mm_active_frag = 0
       mm_list_n = 0
       mm_embed_ready = .false.
 

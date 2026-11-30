@@ -218,6 +218,12 @@ contains
               &is refused rather than treated as MMSUBSYS because the two boundaries define &
               &different methods and give different energies.'
 
+    case(55)
+      msg='MMEMBED requires DENSDIIS. The per-fragment operator build leaves no single global &
+              &operator for the ordinary DIIS to extrapolate, so without DENSDIIS the &
+              &extrapolation is discarded and the density departs from the standard divide and &
+              &conquer result from the second cycle on. Add DENSDIIS to the keyword line.'
+
     case default
       msg='Unknown error.'
 

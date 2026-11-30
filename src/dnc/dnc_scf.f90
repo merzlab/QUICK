@@ -600,7 +600,19 @@ endif
          !--------------------------------------------
          ! Form extract subsystem operator from full system
          !--------------------------------------------
-         call Odivided
+         ! Under MMEMBED each fragment's operator is built on its own rather
+         ! than sliced out of a shared global one, because the same basis pair
+         ! carries a different value in different fragments once the fragments
+         ! have different QM regions. See mm_embed_operator.f90.
+         if (quick_method%mmembed) then
+            call mm_embed_odivided(ierr1)
+            if (ierr1 /= 0) then
+               call PrtErr(iOutFile,'The MMEMBED per-fragment operator build failed.')
+               call quick_exit(iOutFile,1)
+            endif
+         else
+            call Odivided
+         endif
 
          !--------------------------------------------
          ! recover basis number

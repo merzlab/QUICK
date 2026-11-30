@@ -128,6 +128,11 @@ module quick_method_module
         ! 0 means no cutoff, which leaves the embedding term quadratic in the
         ! system size; a finite value is what makes it linear.
         double precision :: mmcutoff = 0.0d0
+        ! Build the operator per fragment but leave the two-electron term
+        ! unrestricted. The per-fragment path must then reproduce the sliced
+        ! global one bit for bit, which is the regression gate for the
+        ! restructuring. Validation mode only -- it costs np global builds.
+        logical :: mmnotrunc = .false.
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
@@ -317,6 +322,7 @@ module quick_method_module
             call MPI_BCAST(self%mmembed,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmscope,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmcutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmnotrunc,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%densdiis,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%ifragbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -502,6 +508,13 @@ module quick_method_module
                     write(io,'("      MM CHARGE CUTOFF =",f8.2," A")') self%mmcutoff
                 else
                     write(io,'("      MM CHARGE CUTOFF = NONE (all atoms outside the QM region) ")')
+                endif
+                write(io,'("      DELTA DENSITY ACCELERATION = DISABLED (required by MMEMBED) ")')
+                if (self%mmnotrunc) then
+                    write(io,'("      2e TERM = UNRESTRICTED (MMNOTRUNC): per-fragment build, &
+                          &global integrals -- VALIDATION MODE ")')
+                else
+                    write(io,'("      2e TERM = FRAGMENT-LOCAL (intra-subsystem quartets only) ")')
                 endif
             endif
             if (self%dncfrag) write(io,'(" DIVIDE AND CONQUER FRAGMENTATION ONLY: NO SCF ")')
@@ -734,6 +747,8 @@ module quick_method_module
             if (index(keywd,'MMCUTOFF') /= 0) then
                 call read(keywd,'MMCUTOFF', self%mmcutoff)
             endif
+
+            if (found_keyword(keyWD,'MMNOTRUNC')) self%mmnotrunc=.true.
             ! Fragment and stop, the divide-and-conquer counterpart of
             ! MFCCFRAG. Builds the DnC core/buffer subsystems, writes their
             ! geometries and stops before the SCF, so the partitioning can be
@@ -1230,6 +1245,7 @@ module quick_method_module
             self%mmembed = .false.     ! MM-embedded Coulomb DnC variant (MMEMBED)
             self%mmscope = 1           ! MMSUBSYS (option A) unless MMPAIR is given
             self%mmcutoff = 0.0d0      ! no distance cutoff on the MM charges
+            self%mmnotrunc = .false.   ! restrict the 2e term to each fragment
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
@@ -1344,6 +1360,44 @@ module quick_method_module
             if (self%dncfrag .and. .not.self%DivCon) then
                 call PrtWrn(io,"DNCFRAG ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
                 self%dncfrag = .false.
+            endif
+
+            ! The per-fragment operator build that MMEMBED needs is incompatible
+            ! with two things in the standard DnC SCF, both established by
+            ! regression against the sliced global path on glycine hexamer:
+            !
+            !  1. Operator DIIS extrapolates the GLOBAL operator just before
+            !     Odivided slices it (dnc_scf.f90). With per-fragment operators
+            !     there is no global operator to extrapolate, and rebuilding
+            !     per fragment silently discards the extrapolation -- the
+            !     density then diverges from cycle 2. DENSDIIS skips that block
+            !     entirely (dnc_scf.f90:354) and extrapolates the density
+            !     instead, which is exactly what per-fragment operators need.
+            !     Demanded rather than switched on here: it changes the
+            !     convergence algorithm, which is the user's choice to make.
+            !
+            !  2. The delta-density acceleration seeds the operator from oSave
+            !     and integrates only the density increment. A per-fragment
+            !     rebuild cannot reproduce that, because the density and the
+            !     screening thresholds it would need have already been replaced
+            !     by their delta counterparts. Disabled here rather than
+            !     demanded, because it is an internal optimization and not an
+            !     algorithm the user selected -- but it is announced in the job
+            !     card, since it costs speed.
+            if (self%mmembed .and. .not.self%densdiis) then
+                call PrtErr(io,'MMEMBED requires DENSDIIS.')
+                write(io,'(" MMEMBED builds each fragment''s operator separately, so there is no")')
+                write(io,'(" single global operator for the ordinary DIIS to extrapolate. Without")')
+                write(io,'(" DENSDIIS the extrapolation is silently discarded and the density")')
+                write(io,'(" drifts away from the standard result from the second cycle onward.")')
+                write(io,'(" Add DENSDIIS to the keyword line.")')
+                ierr = 55
+                return
+            endif
+
+            if (self%mmembed) then
+                ! Beyond iscf, so the deltaO branch can never be taken.
+                self%ncyc = self%iscf + 1
             endif
 
             ! MMPAIR is accepted by the parser so inputs can be written for it
