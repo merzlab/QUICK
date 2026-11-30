@@ -117,6 +117,17 @@ module quick_method_module
         logical :: mfccrpt = .false.   ! reuse one SCF per repeated species (MFCC RPT)
         logical :: mfccchg = .false.   ! read per-residue charge overrides (MFCCCHG)
         logical :: mmembed = .false.   ! MM-embedded Coulomb DnC variant (MMEMBED)
+        ! Which atoms count as QM under MMEMBED. The two choices are different
+        ! methods, not different implementations, so the active one is always
+        ! printed in the job card.
+        !   1 = MMSUBSYS: QM region of fragment k is subsystem k (core+buffer)
+        !   2 = MMPAIR:   QM region of a basis pair is the atoms sharing a
+        !                 fragment with both of that pair's atoms
+        integer :: mmscope = 1
+        ! Distance cutoff on the MM charges seen by one fragment, Angstrom.
+        ! 0 means no cutoff, which leaves the embedding term quadratic in the
+        ! system size; a finite value is what makes it linear.
+        double precision :: mmcutoff = 0.0d0
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
@@ -304,6 +315,8 @@ module quick_method_module
             call MPI_BCAST(self%mfccrpt,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mfccchg,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmembed,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmscope,1,mpi_integer,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmcutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%densdiis,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%ifragbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -476,7 +489,21 @@ module quick_method_module
             if (self%mfccfrag) write(io,'(" MFCC FRAGMENTATION ONLY: NO SCF, NO INITIAL GUESS ")')
             if (self%mfccrpt) write(io,'(" REUSE ONE MFCC FRAGMENT SCF PER REPEATED SPECIES (RPT) ")')
             if (self%mfccchg) write(io,'(" PER-RESIDUE CHARGE OVERRIDES FROM <stem>.charges (MFCCCHG) ")')
-            if (self%mmembed) write(io,'(" MM-EMBEDDED COULOMB DIVIDE AND CONQUER (MMEMBED), CHARGES FROM <stem>.mmchg ")')
+            if (self%mmembed) then
+                write(io,'(" MM-EMBEDDED COULOMB DIVIDE AND CONQUER (MMEMBED), CHARGES FROM <stem>.mmchg ")')
+                ! Always stated, never implied: the two scopes give different
+                ! numbers, so an output file has to say which one produced it.
+                if (self%mmscope .eq. 2) then
+                    write(io,'("      QM/MM BOUNDARY = BASIS PAIR NEIGHBOURHOOD (MMPAIR) ")')
+                else
+                    write(io,'("      QM/MM BOUNDARY = DnC SUBSYSTEM, CORE+BUFFER (MMSUBSYS) ")')
+                endif
+                if (self%mmcutoff .gt. 0.0d0) then
+                    write(io,'("      MM CHARGE CUTOFF =",f8.2," A")') self%mmcutoff
+                else
+                    write(io,'("      MM CHARGE CUTOFF = NONE (all atoms outside the QM region) ")')
+                endif
+            endif
             if (self%dncfrag) write(io,'(" DIVIDE AND CONQUER FRAGMENTATION ONLY: NO SCF ")')
             if (self%densdiis) write(io,'(" DIIS ON THE DENSITY RESIDUAL (DIVIDE AND CONQUER) ")')
 
@@ -688,7 +715,25 @@ module quick_method_module
             ! Stage 1 (current) reads the charges and validates the
             ! per-fragment QM/MM partition only; no SCF quantity is affected
             ! yet. See DnC_MM_Coulomb/DESIGN_DnC_MM_Embedded_ERI.md.
-            if (found_keyword(keyWD,'MMEMBED'))    self%mmembed=.true.
+            if (found_keyword(keyWD,'MMEMBED')) then
+                self%mmembed=.true.
+                ! MMPAIR / MMSUBSYS pick the boundary, the way ATOMBASIS /
+                ! RESIDUEBASIS / NHAB pick DIVCON's fragmentation basis.
+                ! Deliberately not named *FRAG: MFCCFRAG and DNCFRAG already
+                ! mean "fragment and stop" in this input language.
+                if (found_keyword(keyWD,'MMPAIR')) then
+                    self%mmscope=2
+                else if (found_keyword(keyWD,'MMSUBSYS')) then
+                    self%mmscope=1
+                else
+                    self%mmscope=1
+                endif
+            endif
+
+            ! Distance cutoff on the MM charges, Angstrom.
+            if (index(keywd,'MMCUTOFF') /= 0) then
+                call read(keywd,'MMCUTOFF', self%mmcutoff)
+            endif
             ! Fragment and stop, the divide-and-conquer counterpart of
             ! MFCCFRAG. Builds the DnC core/buffer subsystems, writes their
             ! geometries and stops before the SCF, so the partitioning can be
@@ -1183,6 +1228,8 @@ module quick_method_module
             self%mfccrpt = .false.     ! reuse one SCF per repeated species (MFCC RPT)
             self%mfccchg = .false.     ! per-residue charge overrides (MFCCCHG)
             self%mmembed = .false.     ! MM-embedded Coulomb DnC variant (MMEMBED)
+            self%mmscope = 1           ! MMSUBSYS (option A) unless MMPAIR is given
+            self%mmcutoff = 0.0d0      ! no distance cutoff on the MM charges
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
@@ -1297,6 +1344,21 @@ module quick_method_module
             if (self%dncfrag .and. .not.self%DivCon) then
                 call PrtWrn(io,"DNCFRAG ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
                 self%dncfrag = .false.
+            endif
+
+            ! MMPAIR is accepted by the parser so inputs can be written for it
+            ! now, but it is not implemented. Refused rather than quietly
+            ! treated as MMSUBSYS: the two boundaries give different energies,
+            ! so a silent fallback would produce output files that cannot be
+            ! told apart in an accuracy comparison.
+            if (self%mmembed .and. self%mmscope .eq. 2) then
+                call PrtErr(io,'MMPAIR (basis-pair QM/MM boundary) is not implemented yet.')
+                write(io,'(" MMEMBED currently supports MMSUBSYS only, where the QM region of")')
+                write(io,'(" fragment k is that fragment''s own core+buffer subsystem.")')
+                write(io,'(" MMPAIR is refused rather than silently treated as MMSUBSYS, because")')
+                write(io,'(" the two boundaries are different methods and give different energies.")')
+                ierr = 53
+                return
             endif
 
             ! OPT not available for MP2

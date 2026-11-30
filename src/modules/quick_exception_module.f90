@@ -205,6 +205,19 @@ contains
               &running anyway would place every charge on the wrong atom and still converge. &
               &The message above says which case applies and how to regenerate the inputs.'
 
+    case(52)
+      msg='The MMEMBED per-fragment one-electron Hamiltonian failed its consistency check. &
+              &With MM charges set equal to the nuclear charges every fragment Hamiltonian &
+              &must equal the global one exactly; a non-zero difference means the per-fragment &
+              &build is wrong. See the report above for the measured deviation.'
+
+    case(53)
+      msg='MMPAIR was requested but the basis-pair QM/MM boundary is not implemented. Only &
+              &MMSUBSYS, where a fragment''s QM region is its own core+buffer subsystem, is &
+              &available. The keyword is parsed so inputs can be prepared in advance, but it &
+              &is refused rather than treated as MMSUBSYS because the two boundaries define &
+              &different methods and give different energies.'
+
     case default
       msg='Unknown error.'
 

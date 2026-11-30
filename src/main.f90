@@ -309,6 +309,17 @@
 !   else
         call getEriPrecomputables   ! pre-calculate 2 indices coeffecient to save time
         call schwarzoff ! pre-calculate schwarz cutoff criteria
+
+        ! MMEMBED: measure each fragment's own one-electron Hamiltonian against
+        ! the global one. Placed after the precomputables because it drives the
+        ! ordinary attraction path, and before the SCF because it borrows (and
+        ! restores) quick_qm_struct%o as scratch. Nothing it computes is
+        ! applied -- see the header of mm_embed_hcore.f90 for why the charge
+        ! substitution cannot be switched on until the matching ERI truncation
+        ! lands with it.
+        if (quick_method%mmembed .and. master) then
+            SAFE_CALL(mm_embed_hcore_delta(iOutFile, ierr))
+        endif
     endif
 
 #if defined(GPU) || defined(MPIV_GPU)
