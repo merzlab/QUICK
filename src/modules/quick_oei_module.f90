@@ -45,7 +45,6 @@ contains
       use quick_method_module,only: quick_method
       use quick_timer_module, only:timer_begin, timer_end, timer_cumer
       use quick_basis_module, only: nbasis
-      use quick_mm_embed_module, only: mm_e1_corr
 
       implicit none
 
@@ -57,12 +56,6 @@ contains
      if(.not. deltaO) quick_qm_struct%E1e=0.0d0
      quick_qm_struct%E1e=quick_qm_struct%E1e+sum2mat(quick_qm_struct%dense,quick_qm_struct%oneElecO,nbasis)
 
-     ! Under MMEMBED each fragment has its own one-electron Hamiltonian, so the
-     ! sum above -- which uses the single global one -- is incomplete. The
-     ! balance is the partition-weighted difference, formed in
-     ! mm_embed_e1_correction from the fragment densities behind this very P.
-     ! Identically zero when the MM charges equal the nuclear charges.
-     if (quick_method%mmembed) quick_qm_struct%E1e = quick_qm_struct%E1e + mm_e1_corr
 
      if (quick_method%unrst) then
        quick_qm_struct%E1e = quick_qm_struct%E1e+sum2mat(quick_qm_struct%denseb,quick_qm_struct%oneElecO,nbasis)
