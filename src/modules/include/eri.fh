@@ -252,6 +252,9 @@ subroutine get_cshell_eridc(II_arg)
    use quick_basis_module, only: jshell, Ycutoff, cutmatrix, dnmax
    use quick_method_module, only: quick_method
    use quick_divcon_module, only: dcconnect
+   ! Fragment restriction for MMEMBED. mm_active_frag is 0 on every other
+   ! run, so the only cost there is one integer compare.
+   use quick_mm_embed_module, only: mm_active_frag, mm_shell_in_frag
    implicit none
 
    double precision :: testtmp, cutoffTest
@@ -263,6 +266,16 @@ subroutine get_cshell_eridc(II_arg)
       testtmp = Ycutoff(II,JJ)
       do KK = II,jshell
          do LL = KK,jshell
+
+          ! MMEMBED fragment-local two-electron term: keep the quartet only
+          ! when all four shells sit in the active fragment's own subsystem,
+          ! so the operator being accumulated is that fragment's and not the
+          ! whole system's. Only reached in get_*_eridc, which is the DnC
+          ! driver; the plain get_*_eri above is untouched.
+          if (mm_active_frag .gt. 0) then
+             if (.not.(mm_shell_in_frag(II) .and. mm_shell_in_frag(JJ) .and. &
+                       mm_shell_in_frag(KK) .and. mm_shell_in_frag(LL))) cycle
+          endif
 
           cutoffTest = testtmp * Ycutoff(KK,LL)
           if (cutoffTest .gt. quick_method%integralCutoff) then

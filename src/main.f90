@@ -45,7 +45,15 @@
     use quick_basis_module, only: nbasis
     use quick_files_module, only: write_molden, set_quick_files, print_quick_io_file
     use quick_files_module, only: mfccXyzFileName, mfccRptXyzFileName
+    ! DNCFRAG's summary names the subsystem geometry files it wrote.
+    use quick_files_module, only: fragPreFileName, fragPostFileName
     use quick_mfcc_module, only: npmfcc, nmfccextra, nmfcccap, kxiaoconnect
+    ! mfcc_reordered tells DNCFRAG whether to point the user at the
+    ! reordered files, which is what a later MMEMBED run must be built on.
+    use quick_mfcc_module, only: mfcc_reordered
+    ! np is the subsystem count DNCFRAG reports. Taken outside the GPU
+    ! guard below, which is where quick_divcon_module was otherwise only used.
+    use quick_divcon_module, only: np
     use quick_molsurface_module, only: generate_MKS_surfaces
 #if defined(GPU) || defined(MPIV_GPU)
     use quick_basis_module, only: quick_basis, aexp, cutprim, dcoeff, itype, &
@@ -183,7 +191,11 @@
         ! and cap geometries, since MFCCFRAG turns FRAGXYZ on.
         if (quick_method%mfccfrag) then
             if (master) then
-                call PrtAct(ioutfile,"MFCC fragmentation only, stopping here")
+                if (quick_method%dncfrag) then
+                    call PrtAct(ioutfile,"MFCC fragmentation only, continuing to DnC fragmentation")
+                else
+                    call PrtAct(ioutfile,"MFCC fragmentation only, stopping here")
+                endif
                 write(ioutfile,'(" Fragments:",i6,"   caps:",i6,"   standalone:",i6, &
                       &"   contacts kept:",i6)') npmfcc, nmfcccap, nmfccextra, kxiaoconnect
                 write(ioutfile,'(" Geometries written to ",a)') trim(mfccXyzFileName)
@@ -192,10 +204,22 @@
                 write(ioutfile,'(" No SCF and no initial guess were performed.")')
                 call flush(ioutfile)
             endif
-            call quick_exit(iOutFile,0)
+            ! With DNCFRAG as well, carry on to build and write the DnC
+            ! subsystems before stopping, so one run yields the reordered
+            ! geometry, the MFCC sub-molecules and the DnC fragments. The
+            ! fragment SCFs and the guess assembly below are still skipped --
+            ! those are the expensive part, and the point of both keywords is
+            ! to inspect the partitioning without paying for them. getMol does
+            ! run, because inidivcon needs the global basis to map shells onto
+            ! atoms.
+            if (.not.quick_method%dncfrag) call quick_exit(iOutFile,0)
         endif
 
-        SAFE_CALL(mfcc_fragment_scf(ierr))
+        ! Skipped for MFCCFRAG, which has either exited just above or is
+        ! continuing to the DnC fragmentation with DNCFRAG. Expressed as a
+        ! condition rather than a jump so the MPI output-unit cleanup below
+        ! still runs on every rank.
+        if (.not.quick_method%mfccfrag) SAFE_CALL(mfcc_fragment_scf(ierr))
 #ifdef MPIV
         if (bMPI .and. .not.master) close(iOutFile)
 #endif
@@ -209,7 +233,10 @@
     ! Assemble the MFCC guess now that the global basis exists. getMol is what
     ! fills matombases/matombasef, the global half of the index mapping the
     ! assembly needs; the fragment-local half came from the fragment SCFs.
-    if (quick_method%MFCC .and. master) call MFCC_initial_guess
+    ! Not for MFCCFRAG: no fragment SCF was run, so there are no converged
+    ! blocks to assemble, and with DNCFRAG this run stops before any SCF needs
+    ! a guess at all.
+    if (quick_method%MFCC .and. master .and. .not.quick_method%mfccfrag) call MFCC_initial_guess
 
     if (master .and. quick_method%writechk) then
         call chk_init(natom, nbasis)
@@ -246,6 +273,30 @@
     ! div&con variables
     if (quick_method%DIVCON .or. quick_method%DCMP2only) call inidivcon(quick_molspec%natom)
 
+    ! DNCFRAG stops here, the divide-and-conquer counterpart of MFCCFRAG.
+    ! inidivcon has already built the core/buffer subsystems, written their
+    ! geometries (FRAGXYZ is implied by the keyword) and, with MMEMBED, run the
+    ! QM/MM partition report, so everything this mode exists to show has been
+    ! produced. Nothing beyond this point is needed to inspect a partitioning,
+    ! and skipping it is what keeps the mode cheap on a system that would
+    ! otherwise run for hours.
+    if (quick_method%dncfrag) then
+        if (master) then
+            call PrtAct(ioutfile,"Divide and conquer fragmentation only, stopping here")
+            write(ioutfile,'(" Subsystems after elimination:",i6)') np
+            write(ioutfile,'(" Geometries written to ",a)') trim(fragPostFileName)
+            write(ioutfile,'("   and, before elimination, to ",a)') trim(fragPreFileName)
+            if (mfcc_reordered) then
+                write(ioutfile,'(" Atom order was NOT MFCC compatible and was reordered;")')
+                write(ioutfile,'(" use <stem>_reordered.pdb / .xyz for any later run, and")')
+                write(ioutfile,'(" generate MM charges from those files if MMEMBED is next.")')
+            endif
+            write(ioutfile,'(" No SCF was performed.")')
+            call flush(ioutfile)
+        endif
+        call quick_exit(iOutFile,0)
+    endif
+
     ! if it is not opt job, begin single point calculation
     if(.not.quick_method%opt)then
 !      if(.NOT.PBSOL)then
@@ -258,6 +309,17 @@
 !   else
         call getEriPrecomputables   ! pre-calculate 2 indices coeffecient to save time
         call schwarzoff ! pre-calculate schwarz cutoff criteria
+
+        ! MMEMBED: measure each fragment's own one-electron Hamiltonian against
+        ! the global one. Placed after the precomputables because it drives the
+        ! ordinary attraction path, and before the SCF because it borrows (and
+        ! restores) quick_qm_struct%o as scratch. Nothing it computes is
+        ! applied -- see the header of mm_embed_hcore.f90 for why the charge
+        ! substitution cannot be switched on until the matching ERI truncation
+        ! lands with it.
+        if (quick_method%mmembed .and. master) then
+            SAFE_CALL(mm_embed_hcore_delta(iOutFile, ierr))
+        endif
     endif
 
 #if defined(GPU) || defined(MPIV_GPU)

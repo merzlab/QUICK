@@ -22,7 +22,8 @@ set(QUICK_MODULES_SOURCES
 	quick_mpi_module.f90 quick_constants_module.f90 quick_method_module.f90 quick_io_module.f90
 	quick_molspec_module.f90 quick_gaussian_class_module.f90 quick_size_module.f90
 	quick_basis_module.f90 quick_calculated_module.f90 quick_magma_module.f90 quick_overlap_module.f90
-	quick_divcon_module.f90 quick_ecp_module.f90 quick_electrondensity_module.f90
+	quick_divcon_module.f90 quick_mm_embed_module.f90
+	quick_ecp_module.f90 quick_electrondensity_module.f90
 	quick_files_module.f90 quick_timer_module.f90 quick_gridpoints_module.f90
 	quick_mfcc_module.f90 quick_mfcc_species_module.f90 quick_mfcc_repeat_module.f90 quick_params_module.f90 quick_pb_module.f90
 	quick_scratch_module.f90 quick_scf_module.f90
@@ -80,7 +81,7 @@ set(DFTD3_SOURCES
 set(DNC_SOURCES
         dnc_scf.f90 dnc_scf_operator.f90
         dnc_uscf.f90 dnc_uscf_operator.f90
-        inidivcon.f90 mfcc_init_guess.f90 mfcc_fragment_scf.f90 mfcc_reorder.f90
+        inidivcon.f90 mfcc_init_guess.f90 mfcc_fragment_scf.f90 mfcc_reorder.f90 mm_embed_hcore.f90 mm_embed_operator.f90
         mfcc_start.f90 calmp2divcon.f90 dnc_shell.f90)
 
 if(mirp_ENABLED)

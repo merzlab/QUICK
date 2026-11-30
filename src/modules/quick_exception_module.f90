@@ -191,6 +191,39 @@ contains
               &diagonalization is the usual way to reach. See the MAT_DIAG message above for &
               &the solver info code and the matrix dimension.'
 
+    case(50)
+      msg='The MM embedding charge list (MMEMBED) could not be used. Either the file was &
+              &missing or unparseable, it did not hold exactly one charge per atom, or the &
+              &per-fragment QM/MM partition failed its consistency checks. The message above &
+              &says which. A count mismatch almost always means the charges were generated &
+              &in pdb order rather than QUICK internal order, which with MFCC differ.'
+
+    case(51)
+      msg='MMEMBED was given an atom ordering QUICK cannot use as supplied: either the atoms &
+              &had to be reordered internally, or the input geometry and the pdb are not the &
+              &same atoms in the same order. Because the .mmchg charge list is positional, &
+              &running anyway would place every charge on the wrong atom and still converge. &
+              &The message above says which case applies and how to regenerate the inputs.'
+
+    case(52)
+      msg='The MMEMBED per-fragment one-electron Hamiltonian failed its consistency check. &
+              &With MM charges set equal to the nuclear charges every fragment Hamiltonian &
+              &must equal the global one exactly; a non-zero difference means the per-fragment &
+              &build is wrong. See the report above for the measured deviation.'
+
+    case(53)
+      msg='MMPAIR was requested but the basis-pair QM/MM boundary is not implemented. Only &
+              &MMSUBSYS, where a fragment''s QM region is its own core+buffer subsystem, is &
+              &available. The keyword is parsed so inputs can be prepared in advance, but it &
+              &is refused rather than treated as MMSUBSYS because the two boundaries define &
+              &different methods and give different energies.'
+
+    case(55)
+      msg='MMEMBED requires DENSDIIS. The per-fragment operator build leaves no single global &
+              &operator for the ordinary DIIS to extrapolate, so without DENSDIIS the &
+              &extrapolation is discarded and the density departs from the standard divide and &
+              &conquer result from the second cycle on. Add DENSDIIS to the keyword line.'
+
     case default
       msg='Unknown error.'
 
