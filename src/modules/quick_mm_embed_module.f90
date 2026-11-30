@@ -54,6 +54,7 @@ module quick_mm_embed_module
    public :: mm_embed_report, mm_embed_free
    public :: mm_embed_check_order
    public :: mm_active_frag, mm_shell_in_frag, mm_embed_set_frag, mm_embed_clear_frag
+   public :: mm_e1_corr
 
    !--------------------------------------------------------------------!
    ! Fragment-restricted two-electron build.                            !
@@ -70,6 +71,13 @@ module quick_mm_embed_module
    ! per fragment instead of per quartet.                                !
    !--------------------------------------------------------------------!
    integer :: mm_active_frag = 0
+
+   ! One-electron energy correction for the fragment-dependent Hamiltonian,
+   ! computed by mm_embed_e1_correction from the fragment densities that
+   ! produced the P which get1eEnergy used, and added to E1e on the next
+   ! pass. Zero until the first set of fragment densities exists, and zero
+   ! for ever when the MM charges equal the nuclear charges.
+   double precision :: mm_e1_corr = 0.0d0
    logical, allocatable :: mm_shell_in_frag(:)
 
    ! Global per-atom MM charge, indexed by QUICK's internal atom index -- the

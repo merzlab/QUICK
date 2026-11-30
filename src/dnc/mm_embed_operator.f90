@@ -58,7 +58,7 @@
 subroutine mm_embed_odivided(ierr)
    use quick_basis_module, only: quick_basis, jshell
    use quick_calculated_module, only: quick_qm_struct
-   use quick_divcon_module, only: np, dcsub, dcsubn, ODCSub, kshells, kshellf
+   use quick_divcon_module, only: np, dcsub, dcsubn, ODCSub, OneDCSub, kshells, kshellf
    use quick_method_module, only: quick_method
    use quick_eri_cshell_module, only: getCshellEriDC
    use quick_mm_embed_module, only: mm_embed_set_frag, mm_embed_clear_frag
@@ -90,22 +90,37 @@ subroutine mm_embed_odivided(ierr)
       nb = dcsubn(itt)
 
       !--------------------------------------------------------------
-      ! 1. Clear this fragment's elements, and seed them with Hcore.
-      !    oneElecO is the global one-electron matrix; the fragment's
-      !    own one-electron matrix differs from it by the MM charge
-      !    substitution, which mm_embed_hcore.f90 measures but does
-      !    not yet apply, so the global one is used here.
+      ! 1. Clear this fragment's elements and seed them with THIS
+      !    fragment's own one-electron matrix: the global Hcore plus the
+      !    difference dH_k that mm_embed_hcore built once per geometry
+      !    into OneDCSub -- nuclear charges inside the subsystem, MM
+      !    charges outside it. OneDCSub holds the DIFFERENCE, not the
+      !    Hamiltonian, because it is built before oneElecO exists. That is
+      !    the other half of the approximation whose two-electron half
+      !    is the shell restriction below; the two only mean anything
+      !    together.
+      !
+      !    OneDCSub is in the fragment's LOCAL numbering and the
+      !    scratch is global, so the Kstart walk maps between them.
       !--------------------------------------------------------------
+      kstart1 = 0
       do jxiao = 1, dcsubn(itt)
          j = dcsub(itt,jxiao)
          do itemp = quick_basis%first_basis_function(j), quick_basis%last_basis_function(j)
+            kstart2 = 0
             do jxiao2 = 1, dcsubn(itt)
                j2 = dcsub(itt,jxiao2)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
-                  quick_qm_struct%o(itemp,jtemp) = quick_qm_struct%oneElecO(itemp,jtemp)
+                  quick_qm_struct%o(itemp,jtemp) = quick_qm_struct%oneElecO(itemp,jtemp) &
+                     + OneDCSub(itt, kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                                     kstart2+jtemp-quick_basis%first_basis_function(j2)+1)
                enddo
+               kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
+                                 - quick_basis%first_basis_function(j2) + 1
             enddo
          enddo
+         kstart1 = kstart1 + quick_basis%last_basis_function(j) &
+                           - quick_basis%first_basis_function(j) + 1
       enddo
 
       !--------------------------------------------------------------
@@ -194,3 +209,84 @@ subroutine mm_embed_odivided(ierr)
    deallocate(osave)
 
 end subroutine mm_embed_odivided
+
+
+!---------------------------------------------------------------------!
+! mm_embed_e1_correction                                             !
+!                                                                     !
+! The one-electron energy once each fragment has its own Hamiltonian. !
+!                                                                     !
+! With a single global Hcore, get1eEnergy forms                       !
+!                                                                     !
+!     E1 = sum_uv P_uv H_uv                                           !
+!                                                                     !
+! and P itself is assembled from the fragment densities with the DnC   !
+! partition weights (dnc_scf.f90): every admitted basis pair is        !
+! weighted by invdcoverlap, and buffer-buffer pairs are dropped        !
+! entirely via dclogic. Substituting that assembly gives              !
+!                                                                     !
+!     E1 = sum_k sum_{uv in k, admitted} w_uv P^k_uv H_uv              !
+!                                                                     !
+! which generalises to a fragment-dependent Hamiltonian by replacing  !
+! H by H_k. The difference from what get1eEnergy already computed is   !
+! therefore                                                           !
+!                                                                     !
+!     dE1 = sum_k sum_{uv in k, admitted} w_uv P^k_uv dH^k_uv          !
+!                                                                     !
+! and OneDCSub holds dH_k directly, so no subtraction is needed here.  !
+!                                                                     !
+! and that is what this returns, to be added to E1e. Because the sum   !
+! uses exactly the mask and weights of the density assembly, it        !
+! reduces to zero when every H_k equals H -- which is the regression   !
+! gate, since MM charges equal to the nuclear charges make H_k = H.    !
+!                                                                     !
+! Called with the SAME fragment densities that produced the P which    !
+! get1eEnergy used, so the two terms refer to one density.             !
+!---------------------------------------------------------------------!
+subroutine mm_embed_e1_correction(de1)
+   use quick_basis_module, only: quick_basis
+   use quick_calculated_module, only: quick_qm_struct
+   use quick_divcon_module, only: np, dcsub, dcsubn, dclogic, invdcoverlap, &
+                                  OneDCSub, PDCSub
+   use quick_method_module, only: quick_method
+   implicit none
+
+   double precision, intent(out) :: de1
+
+   integer :: itt, jtt, jtt2, iblockatom, jblockatom, itemp, jtemp
+   integer :: kstart1, kstart2, li, lj
+
+   de1 = 0.0d0
+   if (.not.quick_method%mmembed) return
+
+   do itt = 1, np
+      kstart1 = 0
+      do jtt = 1, dcsubn(itt)
+         iblockatom = dcsub(itt,jtt)
+         do itemp = quick_basis%first_basis_function(iblockatom), &
+                    quick_basis%last_basis_function(iblockatom)
+            li = kstart1 + itemp - quick_basis%first_basis_function(iblockatom) + 1
+            kstart2 = 0
+            do jtt2 = 1, dcsubn(itt)
+               jblockatom = dcsub(itt,jtt2)
+               ! Same admission test as the density assembly: dclogic flags
+               ! buffer-buffer pairs, which contribute to neither.
+               if (dclogic(itt,jtt,jtt2) .eq. 0) then
+                  do jtemp = quick_basis%first_basis_function(jblockatom), &
+                             quick_basis%last_basis_function(jblockatom)
+                     lj = kstart2 + jtemp - quick_basis%first_basis_function(jblockatom) + 1
+                     de1 = de1 + invdcoverlap(iblockatom,jblockatom) &
+                               * PDCSub(itt,li,lj) &
+                               * OneDCSub(itt,li,lj)
+                  enddo
+               endif
+               kstart2 = kstart2 + quick_basis%last_basis_function(jblockatom) &
+                                 - quick_basis%first_basis_function(jblockatom) + 1
+            enddo
+         enddo
+         kstart1 = kstart1 + quick_basis%last_basis_function(iblockatom) &
+                           - quick_basis%first_basis_function(iblockatom) + 1
+      enddo
+   enddo
+
+end subroutine mm_embed_e1_correction

@@ -59,7 +59,7 @@ subroutine mm_embed_hcore_delta(io, ierr)
    use quick_molspec_module, only: quick_molspec, natom
    use quick_basis_module, only: quick_basis, nbasis, jshell
    use quick_calculated_module, only: quick_qm_struct
-   use quick_divcon_module, only: np, dcsub, dcsubn
+   use quick_divcon_module, only: np, dcsub, dcsubn, OneDCSub
    use quick_method_module, only: quick_method
    use quick_oei_module, only: attrashell
    use quick_mm_embed_module, only: mm_atom_chg, mm_embed_ready
@@ -150,6 +150,26 @@ subroutine mm_embed_hcore_delta(io, ierr)
       dfrob = 0.0d0
       call mm_embed_block_norm(itt, href, quick_qm_struct%o, dmax, dfrob)
 
+      ! Store this fragment's one-electron DIFFERENCE from the global
+      ! Hamiltonian, not the Hamiltonian itself:
+      !
+      !   H_k = T + V_k,  H_global = T + V_global  =>  dH_k = V_k - V_global
+      !
+      ! The kinetic term cancels, so it never has to be recomputed -- and,
+      ! more importantly, nothing here needs the global Hcore. That matters
+      ! because this routine runs before the SCF, and quick_qm_struct%oneElecO
+      ! is not filled until get1e runs inside the first cycle: an earlier
+      ! version stored H_k = oneElecO + dH_k here and captured an empty
+      ! oneElecO, which the q=Z gate caught as a 3000 Hartree error while the
+      ! dH_k check stayed green, since dH_k never involved it. Consumers add
+      ! oneElecO themselves, by which time it exists.
+      !
+      ! OneDCSub is the natural home: declared and allocated
+      ! (inidivcon.f90:907) as the per-fragment one-electron matrix, and dead
+      ! since Onedivided's only call was commented out, so this costs no new
+      ! memory.
+      call mm_embed_store_hcore(itt, href, quick_qm_struct%o)
+
       if (dmax .le. 0.0d0) nexact = nexact + 1
       if (dfrob .gt. dfrob_max) then
          dfrob_max = dfrob
@@ -173,6 +193,7 @@ subroutine mm_embed_hcore_delta(io, ierr)
    write(io,'("  fragments with dH_k identically 0 = ",i0," of ",i0)') nexact, np
    write(io,'("  cost of this measurement          = ",f10.2," s (",i0, &
       &" full attraction passes)")') t1-t0, np+1
+   write(io,'("  per-fragment dH_k stored in OneDCSub")')
    if (qdiff_max .le. 0.0d0) then
       if (dmax_all .le. 0.0d0) then
          write(io,'("  GATE PASSED: MM charges equal the nuclear charges and every dH_k is")')
@@ -233,3 +254,50 @@ subroutine mm_embed_block_norm(itt, a, b, dmax, dfrob)
    dfrob = sqrt(dfrob)
 
 end subroutine mm_embed_block_norm
+
+
+!---------------------------------------------------------------------!
+! Store fragment itt's one-electron difference dH_k into OneDCSub, in !
+! that fragment's local numbering.                                    !
+!                                                                     !
+!   dH_k = vfrag - vref                                               !
+!                                                                     !
+! where vref is the attraction with true nuclear charges everywhere   !
+! and vfrag the same with MM charges outside the fragment. The global  !
+! Hcore is deliberately NOT folded in here -- it does not exist yet    !
+! when this runs. Walks the                                            !
+! subsystem atom list with the same Kstart convention as Odivided, so  !
+! the local indices line up with ODCSub, PDCSub and the per-fragment   !
+! diagonalization.                                                     !
+!---------------------------------------------------------------------!
+subroutine mm_embed_store_hcore(itt, vref, vfrag)
+   use quick_basis_module, only: quick_basis, nbasis
+   use quick_divcon_module, only: dcsub, dcsubn, OneDCSub
+   implicit none
+
+   integer, intent(in) :: itt
+   double precision, intent(in) :: vref(nbasis,nbasis), vfrag(nbasis,nbasis)
+
+   integer :: jxiao, j, itemp, jxiao2, j2, jtemp, kstart1, kstart2
+
+   kstart1 = 0
+   do jxiao = 1, dcsubn(itt)
+      j = dcsub(itt,jxiao)
+      do itemp = quick_basis%first_basis_function(j), quick_basis%last_basis_function(j)
+         kstart2 = 0
+         do jxiao2 = 1, dcsubn(itt)
+            j2 = dcsub(itt,jxiao2)
+            do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
+               OneDCSub(itt, kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                             kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+                  = vfrag(itemp,jtemp) - vref(itemp,jtemp)
+            enddo
+            kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
+                              - quick_basis%first_basis_function(j2) + 1
+         enddo
+      enddo
+      kstart1 = kstart1 + quick_basis%last_basis_function(j) &
+                        - quick_basis%first_basis_function(j) + 1
+   enddo
+
+end subroutine mm_embed_store_hcore

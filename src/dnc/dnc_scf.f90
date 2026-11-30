@@ -1016,6 +1016,7 @@ end subroutine electdiisdc
 subroutine fermiSCF(efermi,jscf,fermi_ok)
    use quick_divcon_module, only: np, dcsubn, dcsub, nbasisdc, eValDCSub, PDCSub, PDCSubtran, coDCSubtran, &
                                    coDCSub, DCLogic, invDCOverlap
+   use quick_mm_embed_module, only: mm_e1_corr
    use quick_basis_module, only: quick_basis, nbasis
    use quick_method_module, only: quick_method
    use quick_molspec_module, only: quick_molspec
@@ -1200,6 +1201,12 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
             Kstart1=Kstart1+quick_basis%last_basis_function(Iblockatom)-quick_basis%first_basis_function(Iblockatom)+1
          enddo
       enddo
+
+      ! Fragment densities and the assembled P are now both current, so the
+      ! one-electron energy correction for the fragment-dependent Hamiltonian
+      ! can be formed against the same density. get1eEnergy picks it up on the
+      ! next operator build, which is the pass that uses this P.
+      if (quick_method%mmembed) call mm_embed_e1_correction(mm_e1_corr)
 
       !------------------------------------------------
       ! The accuracy of this step is depend on the fermi energy with under normalization constraint
