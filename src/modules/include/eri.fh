@@ -254,7 +254,10 @@ subroutine get_cshell_eridc(II_arg)
    use quick_divcon_module, only: dcconnect
    ! Fragment restriction for MMEMBED. mm_active_frag is 0 on every other
    ! run, so the only cost there is one integer compare.
-   use quick_mm_embed_module, only: mm_active_frag, mm_shell_in_frag
+   use quick_mm_embed_module, only: mm_active_frag, mm_shell_in_frag, &
+                                    mm_pair_active, mm_quartet_shares_frag, &
+                                    mm_dist_active, mm_quartet_within_R
+   use quick_basis_module, only: quick_basis
    implicit none
 
    double precision :: testtmp, cutoffTest
@@ -276,6 +279,27 @@ subroutine get_cshell_eridc(II_arg)
              if (.not.(mm_shell_in_frag(II) .and. mm_shell_in_frag(JJ) .and. &
                        mm_shell_in_frag(KK) .and. mm_shell_in_frag(LL))) cycle
           endif
+
+          ! MMPAIR screen: keep the quartet only when all four atoms share
+          ! one fragment. dcconnect is a necessary condition and far cheaper,
+          ! so it prefilters; the exact four-way test runs only on survivors.
+          ! DEACTIVATED: pair and distance boundary screens. See the note in
+          ! quick_mm_embed_module.f90 -- measured and confirmed not viable.
+!         if (mm_dist_active) then
+!            ! Distance boundary. The bra and ket must come within R, and the
+!            ! ket pair must carry nonzero DnC density (dcconnect), which is a
+!            ! structural condition rather than an approximation.
+!            if (dcconnect(KK,LL).eq.0 .and. dcconnect(II,JJ).eq.0) cycle
+!            if (.not.mm_quartet_within_R(quick_basis%katom(II), &
+!                  quick_basis%katom(JJ), quick_basis%katom(KK), &
+!                  quick_basis%katom(LL))) cycle
+!         else if (mm_pair_active) then
+!            if (dcconnect(II,JJ).eq.0 .or. dcconnect(KK,LL).eq.0 .or. &
+!                dcconnect(II,KK).eq.0 .or. dcconnect(JJ,LL).eq.0) cycle
+!            if (.not.mm_quartet_shares_frag(quick_basis%katom(II), &
+!                  quick_basis%katom(JJ), quick_basis%katom(KK), &
+!                  quick_basis%katom(LL))) cycle
+!         endif
 
           cutoffTest = testtmp * Ycutoff(KK,LL)
           if (cutoffTest .gt. quick_method%integralCutoff) then

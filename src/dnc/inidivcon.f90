@@ -54,7 +54,10 @@ subroutine inidivcon(natomsaved)
                                  iFragPreFile, iFragPostFile, fragPreFileName, fragPostFileName, &
                                  iMmChgFile, mmChgFileName
   use quick_mm_embed_module, only: mm_embed_read, mm_embed_alloc_scratch, mm_embed_report, &
-                                   mm_embed_check_order
+                                   mm_embed_check_order, mm_embed_build_bonds, &
+                                   mm_bond_count, mm_bond_at, &
+                                   mm_embed_build_pairmap, mm_pair_active, &
+                                   mm_embed_build_distmap, mm_dist_active
   use quick_mfcc_module, only: Ftmp, linetmp
   use quick_mpi_module, only: master
 #if defined(MPIV)
@@ -71,6 +74,8 @@ subroutine inidivcon(natomsaved)
              jtemp, jtt, jtt2, k1, k2, kk, m1, m2, m10, m20, nntemp, iblockatom
 
   integer :: mmierr                           ! MMEMBED charge-file/partition status
+  integer :: mmnadd, mmbefore                 ! MMEMBED bond-completion bookkeeping
+  logical, allocatable :: mmgrow(:)           ! MMEMBED subsystem membership scratch
 
   double precision rbuffer1,rbuffer2
 
@@ -817,6 +822,87 @@ subroutine inidivcon(natomsaved)
      endif divcon_elimination
 
      !-----------------------------------------------------------------!
+     ! MMEMBED: bond-complete every subsystem.
+     !
+     ! The MM-embedded method truncates the two-electron term at the
+     ! subsystem boundary, which silently cuts any covalent bond that
+     ! boundary crosses and discards the Coulomb and exchange of that
+     ! bond's shared density. Measured cost on glycine hexamer: 20-40
+     ! kcal/mol per cut bond, the energy of a broken bond.
+     !
+     ! Extending the subsystem by one covalent shell closes every cut
+     ! bond. It has to be the SUBSYSTEM and not merely the integral
+     ! screen: widening only the screen leaves atoms that are quantum for
+     ! the integrals but absent from the energy sum, which then collect
+     ! their full nuclear attraction and only half their electron
+     ! repulsion -- that was measured at 10-14x worse than doing nothing.
+     !
+     ! Placed here, after elimination and before nbasisdc, nelecdcsub,
+     ! dcoverlap, dclogic and the operator sizing, so every one of those
+     ! is built from the completed lists and nothing downstream needs to
+     ! know. Gated on BONDCOMPLETE, which MMEMBED implies but which plain
+     ! divide and conquer can also request -- that is what allows a
+     ! like-for-like reference with the same partition.
+     !-----------------------------------------------------------------!
+     if (quick_method%bondcomplete) then
+        ! mm_embed_build_bonds takes ierr as intent(inout) and writes it only
+        ! on failure, so it must start at zero.
+        mmierr = 0
+        call mm_embed_build_bonds(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'Could not build the MM embedding covalent bond lists.')
+           call quick_exit(iOutFile,1)
+        endif
+
+        allocate(mmgrow(natomt))
+        mmnadd = 0
+        do i=1,np
+           mmgrow = .false.
+           do j=1,dcsubn(i)
+              mmgrow(dcsub(i,j)) = .true.
+           enddo
+           ! Walk the original list, not the growing mask, so exactly one
+           ! covalent shell is added rather than a cascade.
+           mmbefore = dcsubn(i)
+           do j=1,mmbefore
+              iblockatom = dcsub(i,j)
+              do k1=1,mm_bond_count(iblockatom)
+                 jtemp = mm_bond_at(iblockatom,k1)
+                 if (.not.mmgrow(jtemp)) then
+                    mmgrow(jtemp) = .true.
+                    dcsubn(i) = dcsubn(i) + 1
+                    dcsub(i,dcsubn(i)) = jtemp
+                 endif
+              enddo
+           enddo
+           mmnadd = mmnadd + dcsubn(i) - mmbefore
+           ! Keep dcsub sorted, as the elimination step leaves it: the
+           ! Kstart walks in divideS, Odivided and GatherCompactO all define
+           ! a fragment's local numbering by this order.
+           do j=1,dcsubn(i)
+              temp1d(j) = dcsub(i,j)
+           enddo
+           call iOrder(dcsubn(i),temp1d)
+           do j=1,dcsubn(i)
+              dcsub(i,j) = temp1d(j)
+           enddo
+           ! buffer1 is dcsub minus the core, so it has to be rebuilt.
+           dcbuffer1n(i) = dcsubn(i) - dccoren(i)
+           tempinteger = 0
+           do j=1,dcsubn(i)
+              if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle
+              tempinteger = tempinteger + 1
+              dcbuffer1(i,tempinteger) = dcsub(i,j)
+           enddo
+        enddo
+        deallocate(mmgrow)
+        write(iOutfile,'(" MMEMBED: subsystems bond-completed, ",i0, &
+           &" atom(s) added across ",i0," fragments (mean ",f6.2,")")') &
+           mmnadd, np, dble(mmnadd)/dble(max(np,1))
+        call flush(iOutfile)
+     endif
+
+     !-----------------------------------------------------------------!
      ! Now we finish the elimination step, and calculate elec number and basis set number of frags
      !-----------------------------------------------------------------!
      do i=1,np
@@ -1182,6 +1268,31 @@ subroutine inidivcon(natomsaved)
         call PrtErr(iOutFile,'Could not allocate the MM embedding scratch arrays.')
         call quick_exit(iOutFile,1)
      endif
+
+     ! DEACTIVATED: the MMPAIR atom-fragment map and the distance neighbour
+     ! lists. See the note in quick_mm_embed_module.f90 -- both boundaries were
+     ! implemented, measured, and confirmed not viable, and the keywords that
+     ! reached this code are now refused in quick_method_module.f90.
+     !
+     ! if (quick_method%mmscope .eq. 2 .or. quick_method%mmcutoff .gt. 0.0d0) then
+     !    mmierr = 0
+     !    call mm_embed_build_pairmap(iOutFile, mmierr)
+     !    if (mmierr /= 0) then
+     !       call PrtErr(iOutFile,'Could not build the MMPAIR atom-fragment map.')
+     !       call quick_exit(iOutFile,1)
+     !    endif
+     !    mm_pair_active = .true.
+     ! endif
+     !
+     ! if (quick_method%mmcutoff .gt. 0.0d0) then
+     !    mmierr = 0
+     !    call mm_embed_build_distmap(quick_method%mmcutoff, iOutFile, mmierr)
+     !    if (mmierr /= 0) then
+     !       call PrtErr(iOutFile,'Could not build the MMEMBED distance neighbour lists.')
+     !       call quick_exit(iOutFile,1)
+     !    endif
+     !    mm_dist_active = .true.
+     ! endif
 
      if (master) then
         call mm_embed_report(iOutFile, mmierr)

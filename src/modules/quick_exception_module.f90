@@ -212,17 +212,31 @@ contains
               &build is wrong. See the report above for the measured deviation.'
 
     case(53)
-      msg='MMPAIR was requested but the basis-pair QM/MM boundary is not implemented. Only &
-              &MMSUBSYS, where a fragment''s QM region is its own core+buffer subsystem, is &
-              &available. The keyword is parsed so inputs can be prepared in advance, but it &
-              &is refused rather than treated as MMSUBSYS because the two boundaries define &
-              &different methods and give different energies.'
+      msg='MMPAIR or mmcutoff= was requested, but the pair and distance QM/MM boundaries are &
+              &deactivated: both were implemented, measured, and confirmed not viable. A &
+              &pair-dependent one-electron Hamiltonian is not the Hamiltonian of any physical &
+              &system -- every matrix element sees its own set of nuclei, so the attraction it &
+              &carries cannot balance the repulsion the integral screen retains. On the glycine &
+              &hexamer at DNCRB=4 the error against plain divide and conquer is -6.66 Hartree for &
+              &MMSUBSYS, +399 for MMPAIR, and +213 / +20 Hartree for a distance boundary at 10 / &
+              &18 Angstrom. Use MMSUBSYS, the default, where one nuclear configuration serves a &
+              &whole fragment. The code is kept in the tree, commented out, as a record.'
 
     case(55)
       msg='MMEMBED requires DENSDIIS. The per-fragment operator build leaves no single global &
               &operator for the ordinary DIIS to extrapolate, so without DENSDIIS the &
               &extrapolation is discarded and the density departs from the standard divide and &
               &conquer result from the second cycle on. Add DENSDIIS to the keyword line.'
+
+    case(56)
+      msg='MMEMBED was asked for a distance boundary but mmcutoff= was not a positive radius. The &
+              &distance boundary needs an explicit radius in Angstrom, for example mmcutoff=10.0.'
+
+    case(57)
+      msg='The MMEMBED one-electron charge substitution never fired: the MM charges differ from the &
+              &nuclear charges, yet no atom was switched during the one-electron pass. The per-pair &
+              &charge flip rests on MM charges being the baseline, so the run would have used bare &
+              &nuclei and been wrong by hundreds of Hartree. Refused rather than reported.'
 
     case default
       msg='Unknown error.'

@@ -39,6 +39,11 @@
      common /hrrstore/II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2
      double precision tst, te, tred
      ! Outside the MPI guard: MMEMBED is used on serial builds too.
+     ! Only MMSUBSYS replaces the global build with a per-fragment one. The
+     ! pair and distance boundaries keep the global operator and the standard
+     ! energy, so they must NOT take that path -- it truncates by subsystem
+     ! membership and would silently override their own screens.
+     logical :: mm_subsys_mode
      double precision :: mm_eel                  ! MMEMBED electronic energy
      integer :: ierr_mm                          ! MMEMBED build status
 #ifdef MPIV
@@ -124,12 +129,14 @@
      endif
 #endif
 
+     mm_subsys_mode = quick_method%mmembed .and. quick_method%mmscope .eq. 1
+
      call get1e(deltaO)
 
      ! Under MMEMBED the one-electron energy is not sum P*oneElecO: every
      ! fragment has its own Hamiltonian, and both energy terms are formed
      ! together from the per-fragment quantities below.
-     if(quick_method%printEnergy .and. .not.quick_method%mmembed) call get1eEnergy(deltaO)
+     if(quick_method%printEnergy .and. .not.mm_subsys_mode) call get1eEnergy(deltaO)
 
 !write(*,*) "1e energy:", quick_qm_struct%Eel
 
@@ -191,7 +198,7 @@
         enddo
      endif
 #else
-        if (.not.quick_method%mmembed) then
+        if (.not.mm_subsys_mode) then
            do II=1,jshell
               call getCshellEriDC(II)
            enddo
@@ -223,7 +230,7 @@
      ! Skipping the global build is also where the cost saving lives: the
      ! work becomes np * (pairs in one fragment)^2 instead of
      ! (pairs in the whole system)^2.
-     if (quick_method%mmembed) then
+     if (mm_subsys_mode) then
         call mm_embed_build_operators(mm_eel, ierr_mm)
         if (ierr_mm /= 0) then
            call PrtErr(iOutfile,'The MMEMBED per-fragment operator build failed.')
