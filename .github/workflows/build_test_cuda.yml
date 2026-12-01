@@ -4,17 +4,19 @@ defaults:
   run:
     shell: bash
 
-on: workflow_dispatch
-#  push:
-#    paths-ignore:
-#      - '**.md'
-#      - '.github/workflows/build_test_serial.yml'
-#      - '.github/workflows/build_test_mpi.yml'
-#  pull_request:
-#    paths-ignore:
-#      - '**.md'
-#      - '.github/workflows/build_test_serial.yml'
-#      - '.github/workflows/build_test_mpi.yml'
+on: 
+  workflow_dispatch:
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths-ignore:
+      - '**.md'
+      - '.github/workflows/build_test_serial.yml'
+      - '.github/workflows/build_test_mpi.yml'
+      - '.github/workflows/build_test_cuda_enablef.yml'
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number }}-cuda
+  cancel-in-progress: true
 
 jobs:
   build-and-test-cuda-cmake:
@@ -26,14 +28,16 @@ jobs:
         include:
         # Only one configuration based on versions provided inside of runner
           - os: 'ubuntu-22.04'
-            compiler-type: 'gnu'
+            compiler-type: 'GNU'
             compiler-version: '11'
             cuda-version: '12.4'
             c-compiler: 'gcc'
             cxx-compiler: 'g++'
             fortran-compiler: 'gfortran'
+            python-version: '3.11'
+            numpy-version: '2.0'
 
-    name: ${{ matrix.os }} - CUDA ${{ matrix.cuda-version }} - CMake - ${{ matrix.compiler-type }}
+    name: ${{ matrix.os }} - CUDA ${{ matrix.cuda-version }} - CMake - ${{ matrix.compiler-type }} - ${{ matrix.compiler-version }}
 
     steps:
       - name: 'Checkout Repository'
@@ -73,27 +77,71 @@ jobs:
           echo "CUDA Compiler version:"
           nvcc --version
 
+      - name: 'Detect GPU Architecture'
+        run: |
+          
+          # Get the first GPU name from nvidia-smi
+          GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader | head -n 1)
+          echo "Detected GPU: $GPU_NAME"
+
+          case "$GPU_NAME" in
+            # Ampere Architecture
+            *"A2"*|*"A10"*|*"A40"*|*"A100"*|*"3090"*|*"A4000"*|*"A5000"*|*"A6000"*)
+              GPU_ARCH="ampere"
+            ;;
+            # Turing Architecture
+            *"T4"*|*"2080"*|*"8000"*|*"TITAN-RTX"*|*"6000"*)
+              GPU_ARCH="turing"
+            ;;
+            # Ada lovelace Architecture
+            *L4*|*L40*|*4090*|*Ada*)
+              GPU_ARCH="adalovelace"
+            ;;
+            *V100*)
+              GPU_ARCH="volta"
+            ;;
+            *)
+              echo "Unknown GPU: ${GPU_NAME}. Defaulting to 'ampere'."
+              GPU_ARCH="ampere"
+            ;;
+          esac
+          
+          echo "Setting QUICK_USER_ARCH to: $GPU_ARCH"
+          echo "QUICK_USER_ARCH=$GPU_ARCH" >> "$GITHUB_ENV"
+
       # cleans up in case previous builds/installs persist
       - name: 'Cleanup Previous Builds'
         run: |
           rm -rf build/
           rm -rf install/
 
+      - name: 'Set up Python for pyquick'
+        if: matrix.python-version
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 'Install numpy and pytest for pyquick'
+        if: matrix.python-version
+        run: |
+          python3 -m pip install "numpy==${{ matrix.numpy-version }}.*" meson ninja pytest
+
       - name: 'Configure CUDA Version'
         run: |
           mkdir build
+          # pyquick is built in jobs that set python-version
+          PYQUICK=""
+          if [ -n "${{ matrix.python-version }}" ]; then
+            PYQUICK="-DPYTHON=TRUE -DPython3_EXECUTABLE=$(which python3)"
+          fi
           cd build
-          cmake .. \
-            -DCOMPILER=${{ matrix.compiler-type }} \
-            -DCUDA=TRUE \
-            -DQUICK_USER_ARCH=ampere \
-            -DCMAKE_INSTALL_PREFIX=$PWD/../install \
-            -DENABLEF=TRUE
+          cmake .. -DCOMPILER=${{ matrix.compiler-type }} \
+            -DCUDA=TRUE -DQUICK_USER_ARCH=${{ env.QUICK_USER_ARCH }} -DCMAKE_INSTALL_PREFIX=$PWD/../install -DENABLEF=FALSE $PYQUICK
 
       - name: 'Build and Install'
         run: |
           cd build
-          cmake --build . --parallel 2 --verbose
+          cmake --build . --parallel 3 --verbose
           cmake --install .
 
       - name: 'Run Tests'
@@ -108,6 +156,7 @@ jobs:
           name: cuda-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type}}-${{ matrix.compiler-version }}-${{ matrix.cuda-version }}
           path: |
             ${{ github.workspace }}/install/runtest.log
+            ${{ github.workspace }}/install/runtest-verbose.log
             ${{ github.workspace }}/install/test/runs/cuda
           retention-days: 3
           compression-level: 6
