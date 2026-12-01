@@ -604,15 +604,10 @@ endif
          ! than sliced out of a shared global one, because the same basis pair
          ! carries a different value in different fragments once the fragments
          ! have different QM regions. See mm_embed_operator.f90.
-         if (quick_method%mmembed) then
-            call mm_embed_odivided(ierr1)
-            if (ierr1 /= 0) then
-               call PrtErr(iOutFile,'The MMEMBED per-fragment operator build failed.')
-               call quick_exit(iOutFile,1)
-            endif
-         else
-            call Odivided
-         endif
+         ! Under MMEMBED, ODCSub was filled by mm_embed_build_operators inside
+         ! scf_operatordc, which replaced the global build rather than running
+         ! after it. There is no global operator to slice.
+         if (.not.quick_method%mmembed) call Odivided
 
          !--------------------------------------------
          ! recover basis number
@@ -1200,6 +1195,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
             Kstart1=Kstart1+quick_basis%last_basis_function(Iblockatom)-quick_basis%first_basis_function(Iblockatom)+1
          enddo
       enddo
+
 
       !------------------------------------------------
       ! The accuracy of this step is depend on the fermi energy with under normalization constraint

@@ -38,6 +38,9 @@
      integer II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2, I, J
      common /hrrstore/II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2
      double precision tst, te, tred
+     ! Outside the MPI guard: MMEMBED is used on serial builds too.
+     double precision :: mm_eel                  ! MMEMBED electronic energy
+     integer :: ierr_mm                          ! MMEMBED build status
 #ifdef MPIV
      integer ierror
      double precision :: Eelsum, Excsum, aelec, belec
@@ -123,7 +126,10 @@
 
      call get1e(deltaO)
 
-     if(quick_method%printEnergy) call get1eEnergy(deltaO)
+     ! Under MMEMBED the one-electron energy is not sum P*oneElecO: every
+     ! fragment has its own Hamiltonian, and both energy terms are formed
+     ! together from the per-fragment quantities below.
+     if(quick_method%printEnergy .and. .not.quick_method%mmembed) call get1eEnergy(deltaO)
 
 !write(*,*) "1e energy:", quick_qm_struct%Eel
 
@@ -185,9 +191,11 @@
         enddo
      endif
 #else
-        do II=1,jshell
-           call getCshellEriDC(II)
-        enddo
+        if (.not.quick_method%mmembed) then
+           do II=1,jshell
+              call getCshellEriDC(II)
+           enddo
+        endif
 #endif
 
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
@@ -202,7 +210,29 @@
      if (deltaO) quick_qm_struct%dense(:,:) = quick_qm_struct%denseSave(:,:)
 
   !  Give the energy, E=1/2*sigma[i,j](Pij*(Fji+Hcoreji))
-     if(quick_method%printEnergy) call getCshellEriEnergy
+     ! MMEMBED replaces the global two-electron build above, rather than
+     ! adding to it. Each fragment's operator is assembled from its own
+     ! Hamiltonian and its own intra-fragment integrals, and the electronic
+     ! energy is the partition-weighted sum over those -- so the global
+     ! two-electron energy must NOT be added as well. Doing so was the
+     ! defect the glycine ladder caught: the density came from the embedded
+     ! fragment Hamiltonians while the energy still carried the full,
+     ! untruncated electron repulsion, double counting every outside atom's
+     ! electrons against the MM monopole that had replaced them.
+     !
+     ! Skipping the global build is also where the cost saving lives: the
+     ! work becomes np * (pairs in one fragment)^2 instead of
+     ! (pairs in the whole system)^2.
+     if (quick_method%mmembed) then
+        call mm_embed_build_operators(mm_eel, ierr_mm)
+        if (ierr_mm /= 0) then
+           call PrtErr(iOutfile,'The MMEMBED per-fragment operator build failed.')
+           call quick_exit(iOutfile,1)
+        endif
+        if (quick_method%printEnergy) quick_qm_struct%Eel = mm_eel
+     else if(quick_method%printEnergy) then
+        call getCshellEriEnergy
+     endif
 
 !write(*,*) "2e Energy added", quick_qm_struct%Eel
 

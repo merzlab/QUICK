@@ -55,23 +55,27 @@
 ! np times slower than plain DnC and is a validation mode only.        !
 !_____________________________________________________________________!
 
-subroutine mm_embed_odivided(ierr)
+subroutine mm_embed_build_operators(eel, ierr)
    use quick_basis_module, only: quick_basis, jshell
    use quick_calculated_module, only: quick_qm_struct
-   use quick_divcon_module, only: np, dcsub, dcsubn, ODCSub, kshells, kshellf
+   use quick_divcon_module, only: np, dcsub, dcsubn, ODCSub, OneDCSub, kshells, kshellf, &
+                                  dclogic, invdcoverlap
    use quick_method_module, only: quick_method
    use quick_eri_cshell_module, only: getCshellEriDC
    use quick_mm_embed_module, only: mm_embed_set_frag, mm_embed_clear_frag
    use quick_files_module, only: iOutFile
    implicit none
 
+   double precision, intent(out) :: eel
    integer, intent(inout) :: ierr
 
-   integer :: itt, jxiao, j, itemp, jxiao2, j2, jtemp, kstart1, kstart2
+   integer :: itt, jxiao, j, itemp, jxiao2, j2, jtemp, kstart1, kstart2, li, lj
    integer :: iish, iat
    double precision, allocatable :: osave(:,:)
    integer :: nb
+   double precision :: hk, fk
 
+   eel = 0.0d0
    if (.not.quick_method%mmembed) return
 
    allocate(osave(size(quick_qm_struct%o,1),size(quick_qm_struct%o,2)), stat=ierr)
@@ -90,22 +94,37 @@ subroutine mm_embed_odivided(ierr)
       nb = dcsubn(itt)
 
       !--------------------------------------------------------------
-      ! 1. Clear this fragment's elements, and seed them with Hcore.
-      !    oneElecO is the global one-electron matrix; the fragment's
-      !    own one-electron matrix differs from it by the MM charge
-      !    substitution, which mm_embed_hcore.f90 measures but does
-      !    not yet apply, so the global one is used here.
+      ! 1. Clear this fragment's elements and seed them with THIS
+      !    fragment's own one-electron matrix: the global Hcore plus the
+      !    difference dH_k that mm_embed_hcore built once per geometry
+      !    into OneDCSub -- nuclear charges inside the subsystem, MM
+      !    charges outside it. OneDCSub holds the DIFFERENCE, not the
+      !    Hamiltonian, because it is built before oneElecO exists. That is
+      !    the other half of the approximation whose two-electron half
+      !    is the shell restriction below; the two only mean anything
+      !    together.
+      !
+      !    OneDCSub is in the fragment's LOCAL numbering and the
+      !    scratch is global, so the Kstart walk maps between them.
       !--------------------------------------------------------------
+      kstart1 = 0
       do jxiao = 1, dcsubn(itt)
          j = dcsub(itt,jxiao)
          do itemp = quick_basis%first_basis_function(j), quick_basis%last_basis_function(j)
+            kstart2 = 0
             do jxiao2 = 1, dcsubn(itt)
                j2 = dcsub(itt,jxiao2)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
-                  quick_qm_struct%o(itemp,jtemp) = quick_qm_struct%oneElecO(itemp,jtemp)
+                  quick_qm_struct%o(itemp,jtemp) = quick_qm_struct%oneElecO(itemp,jtemp) &
+                     + OneDCSub(itt, kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                                     kstart2+jtemp-quick_basis%first_basis_function(j2)+1)
                enddo
+               kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
+                                 - quick_basis%first_basis_function(j2) + 1
             enddo
          enddo
+         kstart1 = kstart1 + quick_basis%last_basis_function(j) &
+                           - quick_basis%first_basis_function(j) + 1
       enddo
 
       !--------------------------------------------------------------
@@ -176,9 +195,49 @@ subroutine mm_embed_odivided(ierr)
             do jxiao2 = 1, dcsubn(itt)
                j2 = dcsub(itt,jxiao2)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
-                  ODCSub(itt, kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                              kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
-                     = quick_qm_struct%o(itemp,jtemp)
+                  li = kstart1+itemp-quick_basis%first_basis_function(j)+1
+                  lj = kstart2+jtemp-quick_basis%first_basis_function(j2)+1
+                  ODCSub(itt,li,lj) = quick_qm_struct%o(itemp,jtemp)
+
+                  ! Electronic energy, accumulated here because this is the
+                  ! one place that holds both this fragment's Fock matrix and
+                  ! its Hamiltonian at the same index.
+                  !
+                  !   Eel = 1/2 sum_k sum_{uv in k, admitted} w_uv P_uv
+                  !                                    (H + F_k)_uv
+                  !
+                  ! The density is the GLOBAL one, not the per-fragment
+                  ! PDCSub. Both are defensible-looking and only one is right:
+                  ! the weights sum to one over the fragments that admit a
+                  ! pair, so summing the global density with those weights
+                  ! reproduces it exactly while still letting H and F vary per
+                  ! fragment. Using PDCSub instead looks more natural and is
+                  ! wrong, because DENSDIIS extrapolates the global density
+                  ! but not PDCSub -- the operator is built from the
+                  ! extrapolated density, so the energy has to pair with that
+                  ! same density or the two refer to different states. That
+                  ! mismatch showed up as an energy wandering by 1e-4 from the
+                  ! third cycle while every density residual stayed identical.
+                  !
+                  ! The H paired with F_k is the GLOBAL H, not H_k. dH_k =
+                  ! sum_{i outside k} (Z_i - q_i) V_i stands in for the outside
+                  ! atoms' electrons, so P dH_k is electron-electron Coulomb
+                  ! energy: fragment A sees B's electrons through dH_A and B
+                  ! sees A's through dH_B, and pairing F_k with H_k would count
+                  ! that interaction once from each side. Pairing with H puts
+                  ! dH_k at weight 1/2 in the energy, the same as the 2e term
+                  ! it replaces, while F_k still carries it at full weight.
+                  ! Bisection at DNCRB=4 on gly6 measured exactly this:
+                  ! truncation alone -718.7, charge substitution alone +1414.3.
+                  !
+                  ! With dH_k = 0 and F_k = F this is exactly the standard
+                  ! 1/2 sum P (H + F), which is the q=Z regression gate.
+                  if (dclogic(itt,jxiao,jxiao2) .eq. 0) then
+                     hk = quick_qm_struct%oneElecO(itemp,jtemp)
+                     fk = ODCSub(itt,li,lj)
+                     eel = eel + 0.5d0 * invdcoverlap(j,j2) &
+                                       * quick_qm_struct%dense(itemp,jtemp) * (hk + fk)
+                  endif
                enddo
                kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
                                  - quick_basis%first_basis_function(j2) + 1
@@ -193,4 +252,5 @@ subroutine mm_embed_odivided(ierr)
    quick_qm_struct%o = osave
    deallocate(osave)
 
-end subroutine mm_embed_odivided
+end subroutine mm_embed_build_operators
+

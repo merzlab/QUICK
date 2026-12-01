@@ -56,6 +56,7 @@ contains
      if(.not. deltaO) quick_qm_struct%E1e=0.0d0
      quick_qm_struct%E1e=quick_qm_struct%E1e+sum2mat(quick_qm_struct%dense,quick_qm_struct%oneElecO,nbasis)
 
+
      if (quick_method%unrst) then
        quick_qm_struct%E1e = quick_qm_struct%E1e+sum2mat(quick_qm_struct%denseb,quick_qm_struct%oneElecO,nbasis)
      endif
