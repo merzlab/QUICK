@@ -32,6 +32,13 @@ qbasisdir="$installdir/basis"
 qbindir="$installdir/bin"
 export QUICK_HOME="$installdir"
 
+# pyquick (Python tests): this install's package and the libquick* its
+# engines load.  Set here, not left to quick.rc, because macOS drops
+# DYLD_LIBRARY_PATH when it starts /bin/bash.
+export PYTHONPATH="$installdir/lib${PYTHONPATH:+:$PYTHONPATH}"
+export LD_LIBRARY_PATH="$installdir/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export DYLD_LIBRARY_PATH="$installdir/lib${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}"
+
 # executables
 qexe=''
 buildtypes=''
@@ -59,6 +66,7 @@ test_opt='no'
 test_api='no'
 test_chk='no'
 test_esp='no'
+test_pyq='no'
 uspec_test='no'
 test_length='short'
 
@@ -114,6 +122,7 @@ print_help()
       --api                 Run only api tests
       --chk                 Run only checkpoint tests
       --esp                 Run only ESP tests
+      --python              Run only Python interface (pyquick) tests
       --full                Run a large set of tests (Default: no)
       --nolog               Disable writing output into runtest.log/runtest-verbose.log (Default: no)
                                                                             
@@ -309,11 +318,12 @@ set_job_gpus()
 #   $4: run API tests ['yes'|'no']
 #   $5: run checkpoint tests ['yes'|'no']
 #   $6: run ESP tests ['yes'|'no']
+#   $7: run Python interface (pyquick) tests ['yes'|'no']
 #
 # outputs:
 #   tests: array of tests
 #   test_names: array of test names
-#   tot_{ene,grad,opt,api,esp}_tests: counts for test lists by type
+#   tot_{ene,grad,opt,api,esp,pyq}_tests: counts for test lists by type
 #   total_tests: sum of counts for all test types
 get_total_tests()
 {
@@ -384,6 +394,20 @@ get_total_tests()
     done < <(grep "^esp_" "$test_list" | awk 'BEGIN { FS=" #"; OFS="\n"; } {print $2}')
   else
     tot_esp_tests=0 
+  fi
+
+  # Python tests count when this build type's pyquick engine is installed; an
+  # engine that is installed but does not import then fails the test, with the
+  # Python error in the verbose log
+  if [ "$7" = 'yes' ] && [ -d "$installdir/lib/pyquick/_engines/`pyquick_mode`" ]; then
+    pyq_tests=(`grep "^pyquick_" "$test_list" | awk '{print $1}'`)
+    tot_pyq_tests="${#pyq_tests[@]}"
+    tests+=(${pyq_tests[@]})
+    while IFS= read -r line; do
+        test_names+=("$line")
+    done < <(grep "^pyquick_" "$test_list" | awk 'BEGIN { FS=" #"; OFS="\n"; } {print $2}')
+  else
+    tot_pyq_tests=0
   fi
 
   total_tests="${#tests[@]}"
@@ -984,12 +1008,13 @@ print_summary()
     failed_api=0
     failed_chk=0
     failed_esp=0
+    failed_pyq=0
  
     # set testlist
     set_qexe_testlist "$buildtype"
  
     # get the number of tests to run
-    get_total_tests "$test_ene" "$test_grad" "$test_opt" "$test_api" "$test_chk" "$test_esp"
+    get_total_tests "$test_ene" "$test_grad" "$test_opt" "$test_api" "$test_chk" "$test_esp" "$test_pyq"
  
     # grab stuff from temporary log files
     sed -n '/'$buildtype' version started/,/All '$buildtype' tests are done/p' $QUICK_HOME/.quick.${buildtype}.runtest.log > .quick.runtest.${buildtype}.summary.tmp1
@@ -1039,12 +1064,16 @@ print_summary()
         elif [ `sed -n '/execution failed/p' .quick.runtest.${buildtype}.summary.tmp2 | wc -l` -gt 0 ]; then
           failed_esp=$(($failed_esp+1))
         fi
+      elif [ `sed -n '/Python interface (pyquick)/p' .quick.runtest.${buildtype}.summary.tmp2 | wc -l` -gt 0 ]; then
+        if [ `sed -n '/possible FAILURE/p' .quick.runtest.${buildtype}.summary.tmp2 | wc -l` -gt 0 ]; then
+          failed_pyq=$(($failed_pyq+1))
+        fi
       fi
       
       rm -f .quick.runtest.${buildtype}.summary.tmp2
     done
     
-    failed_total=$(($failed_ene+$failed_grad+$failed_opt+$failed_api+$failed_chk+$failed_esp))
+    failed_total=$(($failed_ene+$failed_grad+$failed_opt+$failed_api+$failed_chk+$failed_esp+$failed_pyq))
 
     # update cumulative failed tests too
     ncum_failed_tests=$(($ncum_failed_tests+$failed_total))
@@ -1056,6 +1085,7 @@ print_summary()
     echo "    API tests: $failed_api/$tot_api_tests (failed/total)" >> .quick.runtest.${buildtype}.summary.tmp0
     echo "    CHK tests: $failed_chk/$tot_chk_tests (failed/total)" >> .quick.runtest.${buildtype}.summary.tmp0
     echo "    ESP tests: $failed_esp/$tot_esp_tests (failed/total)" >> .quick.runtest.${buildtype}.summary.tmp0
+    echo "    Python tests: $failed_pyq/$tot_pyq_tests (failed/total)" >> .quick.runtest.${buildtype}.summary.tmp0
     echo "    Total tests: $failed_total/$total_tests (failed/total)" >> .quick.runtest.${buildtype}.summary.tmp0
     echo "" >> .quick.runtest.${buildtype}.summary.tmp0
  
@@ -1105,6 +1135,23 @@ check_mpi_gpu_mismatch()
 }
 
 
+# Function to print the pyquick engine (PYQUICK_MODE) matching the current
+# build type: serial, mpi, cuda, cuda_mpi, hip or hip_mpi.
+#
+# arguments: (none)
+pyquick_mode()
+{
+    case "$buildtype" in
+      mpi)              echo 'mpi' ;;
+      cuda)             echo 'cuda' ;;
+      hip)              echo 'hip' ;;
+      cudampi)          echo 'cuda_mpi' ;;
+      hipmpi)           echo 'hip_mpi' ;;
+      *)                echo 'serial' ;;
+    esac
+}
+
+
 # Function to skip tests if the code wasnt compiled with HDF5 support
 #
 # arguments:
@@ -1116,6 +1163,65 @@ check_hdf5_error()
     if [ -z "$hdf5_error_string" ]; then ret=0 ; else ret=1 ; fi
 
     return "$ret"
+}
+
+
+# wrapper function for Python interface (pyquick) tests.
+#
+# arguments:
+#   $1: test stem (e.g. pyquick_test)
+#   $2: test name/description
+#   $3: test number for this test
+#   $4: total number of tests
+#   $5: directory containing test files and scripts
+#   $6: test summary log file
+#   $7: test verbose log file (captures stdout/stderr from running the Python script)
+#   $8: job slot (GNU parallel) (1-based indexing)
+run_pyquick_test()
+{
+  lock_file "$6"
+  echo "Running test $3 of $4" | tee -a "$6"
+  echo "$2" | tee -a "$6"
+  unlock_file "$6"
+
+  # Run the Python test script with the engine matching this build type;
+  # the MPI engines run under DO_PARALLEL, as quick.MPI does
+  # stdout has one line per check (copied into the summary log), stderr the
+  # failure details (verbose log only)
+  rm -f "$1.py.tmp" "$1.py.err"
+  export PYQUICK_MODE=`pyquick_mode`
+  if [ $buildtype = 'mpi' ] || [ $buildtype = 'cudampi' ] || [ $buildtype = 'hipmpi' ] && [ $ismpirun = 'yes' ]; then
+    eval "$DO_PARALLEL python3 -m mpi4py $5/$1.py" > "$1.py.tmp" 2> "$1.py.err"
+  else
+    python3 "$5/$1.py" > "$1.py.tmp" 2> "$1.py.err"
+  fi
+  pyexe_ret="$?"
+  unset PYQUICK_MODE
+
+  lock_file "$7"
+  echo "Test $3 of $4" >> "$7"
+  echo "$2" >> "$7"
+  echo "Python test output (stdout):" >> "$7"
+  cat "$1.py.tmp" >> "$7"
+  if [ -s "$1.py.err" ]; then
+    echo "Python test output (stderr):" >> "$7"
+    cat "$1.py.err" >> "$7"
+  fi
+  echo >> "$7"
+  echo >> "$7"
+  unlock_file "$7"
+
+  lock_file "$6"
+  cat "$1.py.tmp" | tee -a "$6"
+  rm -f "$1.py.tmp" "$1.py.err"
+  if [ "$pyexe_ret" -eq 0 ]; then
+    echo "PASSED." | tee -a "$6"
+  else
+    echo "possible FAILURE" | tee -a "$6"
+  fi
+  echo "==============================================================" | tee -a "$6"
+  echo "" | tee -a "$6"
+  unlock_file "$6"
 }
 
 
@@ -1138,6 +1244,7 @@ while [ $# -gt 0 ]; do
     --api)         test_api='yes';uspec_test='yes';;
     --chk)         test_chk='yes';uspec_test='yes';;
     --esp)         test_esp='yes';uspec_test='yes';;
+    --python)      test_pyq='yes';uspec_test='yes';;
     --full)        test_length='full';;
     --nolog)       log='no';;   
     -h| -H| -help| --help) print_help;;
@@ -1366,9 +1473,9 @@ if [ -n "$PARALLEL_TEST_COUNT" ]; then
   #       utilizes a export and eval approach for string representation of shell functions)
   export buildtype qbindir qexe apipath apiexe ismpirun has_parallel cuda cudampi hip hipmpi
   export -f set_job_gpus set_test run_test run_test_api run_energy_test run_grad_test run_opt_test run_api_test \
-	  run_chk_test run_esp_test check_chk check_energy check_gradient check_opt \
+	  run_chk_test run_esp_test run_pyquick_test check_chk check_energy check_gradient check_opt \
           check_esp_charge check_esp_grid check_vdw_surface check_dipole \
-          clean_up check_f_error check_hdf5_error check_mpi_gpu_mismatch lock_file unlock_file
+          clean_up check_f_error check_hdf5_error check_mpi_gpu_mismatch pyquick_mode lock_file unlock_file
 fi
 
 #  !---------------------------------------------------------------------!
@@ -1393,6 +1500,7 @@ if [ "$uspec_test" = 'no' ]; then
   test_api='yes'
   test_chk='yes'
   test_esp='yes'
+  test_pyq='yes'
 fi
 
 #  !---------------------------------------------------------------------!
@@ -1415,7 +1523,7 @@ for buildtype in $buildtypes; do
   set_qexe_testlist "$buildtype"
 
   # get the number of tests to run
-  get_total_tests "$test_ene" "$test_grad" "$test_opt" "$test_api" "$test_chk" "$test_esp"
+  get_total_tests "$test_ene" "$test_grad" "$test_opt" "$test_api" "$test_chk" "$test_esp" "$test_pyq"
 
   cd "$testdir/runs/$buildtype"
 
@@ -1537,6 +1645,32 @@ for buildtype in $buildtypes; do
 	      "$total_tests" "$testdir" "$QUICK_HOME/.quick.${buildtype}.runtest.log" \
 	      "$QUICK_HOME/.quick.${buildtype}.runtest-verbose.log" {%} \
 	      ::: "${tests[@]:$(($tc_start-1)):$tot_esp_tests}" ::: "${test_names[@]:$(($tc_start-1)):$tot_esp_tests}" \
+	      ::: `seq $tc_start $tc_end`
+    fi
+  fi
+
+  # Run Python interface (pyquick) tests
+  if [ "$test_pyq" = 'yes' ] && [ "$tot_pyq_tests" -eq 0 ]; then
+    if [ -d "$installdir/lib/pyquick" ]; then
+      pyq_why="no pyquick `pyquick_mode` engine in this install"
+    else
+      pyq_why="pyquick is not built (configure with -DPYTHON=TRUE)"
+    fi
+    echo "Python interface (pyquick) tests not run: $pyq_why." | tee -a $QUICK_HOME/.quick.${buildtype}.runtest.log
+  elif [ "$test_pyq" = 'yes' ]; then
+    tc_start=$(($tc_end+1))
+    tc_end=$(($tc_end+$tot_pyq_tests))
+    if [ $has_parallel = 'no' ]; then
+      for tc in `seq $tc_start $tc_end`; do
+        run_pyquick_test "${tests[$(($tc-1))]}" "${test_names[$(($tc-1))]}" "$tc" "$total_tests" \
+		"$testdir" "$QUICK_HOME/.quick.${buildtype}.runtest.log" \
+                "$QUICK_HOME/.quick.${buildtype}.runtest-verbose.log"
+      done
+    elif [ $has_parallel = 'yes' ]; then
+      parallel --keep-order --group --jobs "$PARALLEL_TEST_COUNT" --xapply --will-cite run_pyquick_test {1} {2} {3} \
+	      "$total_tests" "$testdir" "$QUICK_HOME/.quick.${buildtype}.runtest.log" \
+	      "$QUICK_HOME/.quick.${buildtype}.runtest-verbose.log" {%} \
+	      ::: "${tests[@]:$(($tc_start-1)):$tot_pyq_tests}" ::: "${test_names[@]:$(($tc_start-1)):$tot_pyq_tests}" \
 	      ::: `seq $tc_start $tc_end`
     fi
   fi
