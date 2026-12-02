@@ -153,6 +153,12 @@ module quick_method_module
         ! RC scheme rather than Z1/Z2/Z3. Measuring both separates "the
         ! monopole was too close" from "the total field was wrong".
         logical :: mmredist = .false.
+        ! DNCCAP: place a hydrogen on every covalent bond that crosses a DnC
+        ! subsystem boundary. Route (a) of the MMEMBED accuracy plan. At this
+        ! step the caps are geometry only -- built, counted and reported, with
+        ! no basis functions and so no effect on any energy. Works with or
+        ! without MMEMBED, so the placement can be inspected against plain DnC.
+        logical :: dnccap = .false.
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
@@ -344,6 +350,7 @@ module quick_method_module
             call MPI_BCAST(self%mmcutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmannih,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmredist,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%dnccap,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmnotrunc,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%bondcomplete,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
@@ -801,6 +808,7 @@ module quick_method_module
                 call read(keywd,'MMANNIH', self%mmannih)
             endif
             if (found_keyword(keyWD,'MMREDIST')) self%mmredist=.true.
+            if (found_keyword(keyWD,'DNCCAP'))   self%dnccap=.true.
 
             if (found_keyword(keyWD,'MMNOTRUNC')) self%mmnotrunc=.true.
             if (found_keyword(keyWD,'BONDCOMPLETE')) self%bondcomplete=.true.
@@ -1302,6 +1310,7 @@ module quick_method_module
             self%mmcutoff = 0.0d0      ! no distance cutoff on the MM charges
             self%mmannih = 0           ! no charge annihilation at the cut
             self%mmredist = .false.    ! delete rather than redistribute
+            self%dnccap = .false.      ! no subsystem cap hydrogens
             self%mmnotrunc = .false.   ! restrict the 2e term to each fragment
             self%bondcomplete = .false.! extend subsystems by one covalent shell
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
@@ -1469,6 +1478,11 @@ module quick_method_module
             ! MMEMBED to mean anything, the covalent bond lists to work at all,
             ! and it deliberately breaks the q=Z exactness gate, because zeroing
             ! a boundary charge is exactly a departure from q=Z.
+            if (self%dnccap .and. .not.self%DivCon) then
+                call PrtWrn(io,"DNCCAP ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
+                self%dnccap = .false.
+            endif
+
             if (self%mmannih .gt. 0 .and. .not.self%mmembed) then
                 call PrtWrn(io,"MMANNIH ONLY APPLIES UNDER MMEMBED AND IS IGNORED WITHOUT IT")
                 self%mmannih = 0

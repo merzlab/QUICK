@@ -57,6 +57,8 @@ module quick_mm_embed_module
    public :: mm_e1_corr
    public :: mm_embed_build_bonds, mm_embed_qm_mask, mm_qm_mask
    public :: mm_embed_annihilate
+   public :: dnc_build_caps, dnc_cap_n, dnc_cap_anchor, dnc_cap_removed, &
+             dnc_cap_xyz, dnc_ncap_tot
    public :: mm_bond_count, mm_bond_at
    public :: mm_embed_build_pairmap, mm_pair_set_charges, mm_pair_restore_charges
    public :: mm_pair_common_frag, mm_quartet_shares_frag, mm_pair_active
@@ -127,6 +129,13 @@ module quick_mm_embed_module
    ! through mm_embed_qm_mask so they cannot drift apart.                !
    !--------------------------------------------------------------------!
    logical, allocatable :: mm_qm_mask(:)        ! natom, filled per fragment
+
+   ! ROUTE (a) cap geometry. Sized from the partition in dnc_build_caps.
+   integer :: dnc_ncap_tot = 0                        ! caps over all fragments
+   integer, allocatable :: dnc_cap_n(:)               ! np, caps on fragment k
+   integer, allocatable :: dnc_cap_anchor(:,:)        ! np x maxcap, retained atom
+   integer, allocatable :: dnc_cap_removed(:,:)       ! np x maxcap, atom cut away
+   double precision, allocatable :: dnc_cap_xyz(:,:,:) ! 3 x maxcap x np, Bohr
 
    !----------------------------------------------------------------------!
    ! DEACTIVATED 2026-12-01: the pair and distance boundaries were        !
@@ -1053,6 +1062,171 @@ contains
       deallocate(shell)
 
    end subroutine mm_embed_annihilate
+
+   !--------------------------------------------------------------------!
+   ! ROUTE (a), STEP 1: cap geometry for the DnC subsystem boundaries.  !
+   !                                                                    !
+   ! For each fragment, every covalent bond that crosses its boundary   !
+   ! gets a hydrogen placed on the retained side, along the direction   !
+   ! of the atom that was cut away, at the standard bond length for the !
+   ! retained atom's element. This is the same construction MFCC uses   !
+   ! (xyzchange / Nxyzchange / Sxyzchange in mfcc_start.f90), reused    !
+   ! here against DnC subsystems instead of residues.                   !
+   !                                                                    !
+   ! GEOMETRY ONLY at this step. Nothing here reaches the basis, the    !
+   ! integrals, the density or the energy; the caps are built, counted  !
+   ! and reported so the placement can be inspected before any of the   !
+   ! index-space work that uses them. See                               !
+   ! DnC_MM_Coulomb/AI_Checkpoint/06_CAPPING_OPTION.md sections 4-5 for !
+   ! why the index space, and not the geometry, is the hard part.       !
+   !                                                                    !
+   ! Why caps rather than a wider boundary: BONDCOMPLETE moves the cut  !
+   ! outward, which grows the subsystem surface and so creates MORE     !
+   ! crossings than it removes -- measured 1.3x worse. Capping leaves   !
+   ! the crossing count alone and satisfies each one. The per-crossing  !
+   ! error is ~-82 kcal/mol uncapped against ~+5 kcal/mol for a capped  !
+   ! fragmentation, a factor of 16 (06_CAPPING_OPTION.md section 10).   !
+   !--------------------------------------------------------------------!
+   subroutine dnc_build_caps(io, ierr)
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_divcon_module, only: np, dcsub, dcsubn
+      use quick_constants_module, only: BOHRS_TO_A
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: itt, j, k, iat, jat, ncap, maxcap, ialloc
+      integer :: ntot, nmin, nmax
+      double precision :: rbond, d, scal
+
+      if (.not.allocated(mm_bond_count) .or. .not.allocated(mm_bond_at) .or. &
+          .not.allocated(mm_qm_mask)) then
+         ierr = 59
+         return
+      endif
+
+      !-----------------------------------------------------------------
+      ! Pass 1: count the crossings, so the arrays are sized from the
+      ! partition rather than from a guessed cap. A crossing is a bond
+      ! from an atom inside the subsystem to an atom outside it; the
+      ! same outside atom reached from two inside atoms is two
+      ! crossings and gets two caps, because two bonds were cut.
+      !-----------------------------------------------------------------
+      if (allocated(dnc_cap_n)) deallocate(dnc_cap_n)
+      allocate(dnc_cap_n(np), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      dnc_cap_n = 0
+
+      maxcap = 0
+      do itt = 1, np
+         call mm_embed_qm_mask(itt, ierr)
+         if (ierr /= 0) return
+         ncap = 0
+         do j = 1, dcsubn(itt)
+            iat = dcsub(itt,j)
+            do k = 1, mm_bond_count(iat)
+               if (.not.mm_qm_mask(mm_bond_at(iat,k))) ncap = ncap + 1
+            enddo
+         enddo
+         dnc_cap_n(itt) = ncap
+         maxcap = max(maxcap, ncap)
+      enddo
+
+      if (allocated(dnc_cap_anchor))  deallocate(dnc_cap_anchor)
+      if (allocated(dnc_cap_removed)) deallocate(dnc_cap_removed)
+      if (allocated(dnc_cap_xyz))     deallocate(dnc_cap_xyz)
+      allocate(dnc_cap_anchor(np,max(maxcap,1)), &
+               dnc_cap_removed(np,max(maxcap,1)), &
+               dnc_cap_xyz(3,max(maxcap,1),np), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      dnc_cap_anchor = 0
+      dnc_cap_removed = 0
+      dnc_cap_xyz = 0.0d0
+
+      !-----------------------------------------------------------------
+      ! Pass 2: place them. xyz is in Bohr, the bond lengths below are
+      ! the Angstrom values MFCC uses, so the length is converted and
+      ! not the coordinates.
+      !-----------------------------------------------------------------
+      do itt = 1, np
+         call mm_embed_qm_mask(itt, ierr)
+         if (ierr /= 0) return
+         ncap = 0
+         do j = 1, dcsubn(itt)
+            iat = dcsub(itt,j)
+            do k = 1, mm_bond_count(iat)
+               jat = mm_bond_at(iat,k)
+               if (mm_qm_mask(jat)) cycle
+               ncap = ncap + 1
+
+               ! Standard bond length for the RETAINED atom's element.
+               select case (quick_molspec%iattype(iat))
+               case (6)
+                  rbond = 1.09d0      ! C-H, as MFCC's xyzchange
+               case (7)
+                  rbond = 1.01d0      ! N-H, as Nxyzchange
+               case (8)
+                  rbond = 0.96d0      ! O-H
+               case (16)
+                  rbond = 1.34d0      ! S-H, as Sxyzchange
+               case default
+                  rbond = 1.09d0
+               end select
+
+               d = sqrt((quick_molspec%xyz(1,jat)-quick_molspec%xyz(1,iat))**2 &
+                      + (quick_molspec%xyz(2,jat)-quick_molspec%xyz(2,iat))**2 &
+                      + (quick_molspec%xyz(3,jat)-quick_molspec%xyz(3,iat))**2)
+               if (d .le. 0.0d0) then
+                  ierr = 59
+                  return
+               endif
+               ! rbond/BOHRS_TO_A is the target separation in Bohr.
+               scal = (rbond/BOHRS_TO_A) / d
+
+               dnc_cap_anchor(itt,ncap)  = iat
+               dnc_cap_removed(itt,ncap) = jat
+               dnc_cap_xyz(1:3,ncap,itt) = quick_molspec%xyz(1:3,iat) &
+                  + scal * (quick_molspec%xyz(1:3,jat)-quick_molspec%xyz(1:3,iat))
+            enddo
+         enddo
+      enddo
+
+      ntot = 0
+      nmin = huge(1)
+      nmax = 0
+      do itt = 1, np
+         ntot = ntot + dnc_cap_n(itt)
+         nmin = min(nmin, dnc_cap_n(itt))
+         nmax = max(nmax, dnc_cap_n(itt))
+      enddo
+      dnc_ncap_tot = ntot
+
+      write(io,'(a)')
+      write(io,'(" ======= DnC SUBSYSTEM CAPS (geometry only) =======")')
+      write(io,'("  fragments                   = ",i0)') np
+      write(io,'("  bonds crossing a boundary   = ",i0)') ntot
+      write(io,'("  per fragment                = ",i0," to ",i0,", mean ",f8.2)') &
+         nmin, nmax, dble(ntot)/dble(max(np,1))
+      write(io,'("  cap hydrogens placed        = ",i0)') ntot
+      if (ntot .eq. 0) then
+         write(io,'("  No covalent bond crosses any subsystem boundary, so there is")')
+         write(io,'("  nothing to cap. Either the partition is one fragment, or the")')
+         write(io,'("  bond lists are empty -- check the bond count above.")')
+      else
+         write(io,'("  Not yet used: the caps carry no basis functions at this step,")')
+         write(io,'("  so the energy is unchanged. Placement follows MFCC''s own")')
+         write(io,'("  construction (C-H 1.09, N-H 1.01, O-H 0.96, S-H 1.34 A).")')
+      endif
+      write(io,'(" ==================================================")')
+      write(io,'(a)')
+
+   end subroutine dnc_build_caps
 
 
    subroutine mm_embed_set_frag(itt, ierr)

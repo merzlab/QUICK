@@ -244,6 +244,11 @@ contains
               &The bond lists are built in inidivcon for BONDCOMPLETE or MMANNIH; if neither is &
               &set they do not exist, which is a programming error rather than an input error.'
 
+    case(59)
+      msg='The DnC subsystem cap geometry (DNCCAP) could not be built: the covalent bond lists &
+              &or the per-fragment QM mask were not allocated, or two bonded atoms were found at &
+              &the same position so no cap direction exists.'
+
     case default
       msg='Unknown error.'
 

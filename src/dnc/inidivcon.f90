@@ -55,6 +55,7 @@ subroutine inidivcon(natomsaved)
                                  iMmChgFile, mmChgFileName
   use quick_mm_embed_module, only: mm_embed_read, mm_embed_alloc_scratch, mm_embed_report, &
                                    mm_embed_check_order, mm_embed_build_bonds, &
+                                   dnc_build_caps, &
                                    mm_bond_count, mm_bond_at, &
                                    mm_embed_build_pairmap, mm_pair_active, &
                                    mm_embed_build_distmap, mm_dist_active
@@ -849,7 +850,8 @@ subroutine inidivcon(natomsaved)
      ! and the MMANNIH diagnostic walks them outward from the QM region to find
      ! the boundary charges to delete. Built once, here, because mm_embed_free
      ! deliberately does not release them.
-     if (quick_method%bondcomplete .or. quick_method%mmannih .gt. 0) then
+     if (quick_method%bondcomplete .or. quick_method%mmannih .gt. 0 .or. &
+         quick_method%dnccap) then
         ! mm_embed_build_bonds takes ierr as intent(inout) and writes it only
         ! on failure, so it must start at zero.
         mmierr = 0
@@ -907,6 +909,20 @@ subroutine inidivcon(natomsaved)
            &" atom(s) added across ",i0," fragments (mean ",f6.2,")")') &
            mmnadd, np, dble(mmnadd)/dble(max(np,1))
         call flush(iOutfile)
+     endif
+
+     ! DNCCAP: cap every bond that crosses a subsystem boundary. Placed here
+     ! because dcsub is final -- elimination has run and BONDCOMPLETE, if it
+     ! was asked for, has already grown the subsystems, so the crossings being
+     ! capped are the ones the method will actually cut.
+     if (quick_method%dnccap) then
+        mmierr = 0
+        call dnc_build_caps(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'Could not build the DnC subsystem cap geometry.')
+           call quick_exit(iOutFile,1)
+        endif
+        call flush(iOutFile)
      endif
 
      !-----------------------------------------------------------------!
