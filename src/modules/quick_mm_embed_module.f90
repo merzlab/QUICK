@@ -59,6 +59,10 @@ module quick_mm_embed_module
    public :: mm_embed_annihilate
    public :: dnc_build_caps, dnc_cap_n, dnc_cap_anchor, dnc_cap_removed, &
              dnc_cap_xyz, dnc_ncap_tot
+   public :: dnc_build_cap_basis_map, ndcbas, dcbas_glo, dcbas_cap, nbf_cap
+   public :: dnc_build_submols, dnc_sub_nat, dnc_sub_z, dnc_sub_glo, dnc_sub_xyz
+   public :: dnc_cap_ref_at
+   public :: dnc_frag_basis_enter, dnc_frag_basis_exit, dnc_check_frag_basis
    public :: mm_bond_count, mm_bond_at
    public :: mm_embed_build_pairmap, mm_pair_set_charges, mm_pair_restore_charges
    public :: mm_pair_common_frag, mm_quartet_shares_frag, mm_pair_active
@@ -136,6 +140,56 @@ module quick_mm_embed_module
    integer, allocatable :: dnc_cap_anchor(:,:)        ! np x maxcap, retained atom
    integer, allocatable :: dnc_cap_removed(:,:)       ! np x maxcap, atom cut away
    double precision, allocatable :: dnc_cap_xyz(:,:,:) ! 3 x maxcap x np, Bohr
+
+   ! ROUTE (a) step 2: extended per-fragment basis index space.
+   integer :: nbf_cap = 0                       ! basis functions per cap H
+   integer, allocatable :: ndcbas(:)            ! np, nbasisdc(k) + cap functions
+   integer, allocatable :: dcbas_glo(:,:)       ! np x ndcbas_max, global index or 0
+   integer, allocatable :: dcbas_cap(:,:)       ! np x ndcbas_max, cap index or 0
+
+   ! ROUTE (a) step 2b: the capped sub-molecule of each fragment.
+   integer, allocatable :: dnc_sub_nat(:)       ! np, atoms incl. caps
+   integer, allocatable :: dnc_sub_z(:,:)       ! np x natmax, atomic number
+   integer, allocatable :: dnc_sub_glo(:,:)     ! np x natmax, global atom or 0
+   double precision, allocatable :: dnc_sub_xyz(:,:,:) ! 3 x natmax x np, Bohr
+   integer :: dnc_cap_ref_at = 0                ! global H whose basis a cap copies
+
+   !--------------------------------------------------------------------!
+   ! ROUTE (a) step 2c: the saved GLOBAL basis.                         !
+   !                                                                    !
+   ! A fragment basis is installed by letting readbasis overwrite the    !
+   ! global quick_basis arrays in place and then putting the global      !
+   ! contents back. That is only safe because every fragment is smaller  !
+   ! than the whole molecule, so the arrays never need to grow -- the    !
+   ! allocate_quick_basis guards are all ".not. allocated", meaning a    !
+   ! fragment larger than the global basis would be written into         !
+   ! undersized arrays rather than reallocated ones. The size guard in   !
+   ! dnc_frag_basis_enter is therefore not a nicety; it is what makes    !
+   ! the whole mechanism memory-safe, and it is checked BEFORE readbasis !
+   ! runs, from sizes this module predicts itself.                       !
+   !--------------------------------------------------------------------!
+   logical, private :: dnc_glob_saved = .false.
+   integer, private :: g_nbasis = 0, g_nshell = 0, g_nprim = 0
+   integer, private :: g_jshell = 0, g_jbasis = 0, g_maxcontract = 0
+   integer, private :: g_natom = 0, g_nelec = 0, g_nelecb = 0
+   integer, private :: g_molchg = 0, g_imult = 1
+   integer, allocatable, private :: g_kstart(:), g_katom(:), g_ktype(:), g_kprim(:)
+   integer, allocatable, private :: g_qnumber(:), g_qstart(:), g_qfinal(:), g_ksumtype(:)
+   double precision, allocatable, private :: g_gcexpomin(:)
+   integer, allocatable, private :: g_qsbasis(:,:), g_qfbasis(:,:)
+   integer, allocatable, private :: g_ncenter(:), g_klmn(:,:)
+   double precision, allocatable, private :: g_cons(:)
+   double precision, allocatable, private :: g_gcexpo(:,:), g_gccoeff(:,:), g_unnorm(:,:)
+   integer, allocatable, private :: g_fbf(:), g_lbf(:), g_fsbf(:), g_lsbf(:)
+   integer, allocatable, private :: g_ncontract(:), g_itype(:,:)
+   double precision, allocatable, private :: g_aexp(:,:), g_dcoeff(:,:)
+   double precision, allocatable, private :: g_ycutoff(:,:), g_cutmatrix(:,:)
+   integer, allocatable, private :: g_iattype(:)
+   double precision, allocatable, private :: g_xyz(:,:), g_chg(:)
+   ! Shells and primitives carried by each global atom. All atoms of one
+   ! element carry the same shells, so these also give a cap hydrogen's
+   ! counts, through dnc_cap_ref_at.
+   integer, allocatable, private :: g_nsh_at(:), g_npr_at(:)
 
    !----------------------------------------------------------------------!
    ! DEACTIVATED 2026-12-01: the pair and distance boundaries were        !
@@ -1227,6 +1281,822 @@ contains
       write(io,'(a)')
 
    end subroutine dnc_build_caps
+
+   !--------------------------------------------------------------------!
+   ! ROUTE (a), STEP 2: the extended per-fragment basis index space.    !
+   !                                                                    !
+   ! Caps are kept OUT of the global basis entirely. Each fragment gets !
+   ! a local index space that runs over its real basis functions first, !
+   ! in exactly the order the existing DnC code defines, and then its   !
+   ! own cap functions appended after them:                             !
+   !                                                                    !
+   !   local 1 .. nbasisdc(k)          real, map to a global index      !
+   !   local nbasisdc(k)+1 .. ndcbas(k) cap, map to NOTHING global      !
+   !                                                                    !
+   ! Appending rather than interleaving is the whole point of the        !
+   ! design. The existing local numbering is the Kstart walk -- atoms   !
+   ! in dcsub order, and within each atom its global basis functions in !
+   ! order (dnc_scf.f90:1180, inidivcon.f90:1358). Appending leaves     !
+   ! every one of those indices unchanged, so every existing loop that  !
+   ! runs 1..nbasisdc(k) still addresses exactly the real functions and !
+   ! the gather back to the global density simply never reads the cap   !
+   ! block. Nothing downstream has to learn about caps in order to stay !
+   ! correct.                                                           !
+   !                                                                    !
+   ! What this does NOT solve is the electron count: a fragment's       !
+   ! occupied orbitals will spread onto its cap functions once those    !
+   ! functions carry basis, so the trace over the real block comes out  !
+   ! short. That is step 3, and it has a mandatory gate -- see          !
+   ! 06_CAPPING_OPTION.md section 11.                                   !
+   !                                                                    !
+   ! INDEX SPACE ONLY at this step. The cap functions have no basis     !
+   ! data yet, nothing computes an integral over them, and every energy !
+   ! is unchanged. The one visible effect is NNmax, which grows to      !
+   ! cover the extended size so the per-fragment arrays are big enough  !
+   ! for what step 3 will put in them.                                 !
+   !--------------------------------------------------------------------!
+   subroutine dnc_build_cap_basis_map(io, ierr)
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_basis_module, only: quick_basis, nbasis
+      use quick_divcon_module, only: np, dcsub, dcsubn, nbasisdc, NNmax
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: itt, jtt, j, k, iat, ih, kstart, loc, ialloc
+      integer :: nbfcap_frag, ndcbas_max, nnmax_real
+      double precision :: grow
+
+      if (.not.allocated(dnc_cap_n)) then
+         ierr = 59
+         return
+      endif
+
+      !-----------------------------------------------------------------
+      ! How many basis functions does a cap hydrogen carry? Read it off
+      ! a hydrogen the molecule already has, rather than re-reading the
+      ! basis file: that makes the cap's basis identical to every other
+      ! hydrogen's by construction, which is what we want, and it needs
+      ! no new state. Every peptide has hydrogens; if this one does not,
+      ! refuse rather than guess a size.
+      !-----------------------------------------------------------------
+      ih = 0
+      do iat = 1, natom
+         if (quick_molspec%iattype(iat) .eq. 1) then
+            ih = iat
+            exit
+         endif
+      enddo
+      if (ih .eq. 0) then
+         write(io,'(" DNCCAP: the system contains no hydrogen, so the basis for a cap")')
+         write(io,'(" hydrogen cannot be taken from an existing atom. Capping needs a")')
+         write(io,'(" hydrogen basis to copy.")')
+         ierr = 59
+         return
+      endif
+      nbf_cap = quick_basis%last_basis_function(ih) &
+              - quick_basis%first_basis_function(ih) + 1
+      if (nbf_cap .le. 0) then
+         ierr = 59
+         return
+      endif
+      ! Step 2c needs the same reference atom to count a cap's shells and
+      ! primitives, and to check a cap's basis data against a real
+      ! hydrogen's. Kept rather than re-derived, so the two steps cannot
+      ! disagree about which hydrogen a cap is a copy of.
+      dnc_cap_ref_at = ih
+
+      !-----------------------------------------------------------------
+      ! Sizes, then the map.
+      !-----------------------------------------------------------------
+      if (allocated(ndcbas)) deallocate(ndcbas)
+      allocate(ndcbas(np), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+
+      ndcbas_max = 0
+      nnmax_real = 0
+      do itt = 1, np
+         ndcbas(itt) = nbasisdc(itt) + dnc_cap_n(itt)*nbf_cap
+         ndcbas_max = max(ndcbas_max, ndcbas(itt))
+         nnmax_real = max(nnmax_real, nbasisdc(itt))
+      enddo
+
+      if (allocated(dcbas_glo)) deallocate(dcbas_glo)
+      if (allocated(dcbas_cap)) deallocate(dcbas_cap)
+      allocate(dcbas_glo(np,max(ndcbas_max,1)), &
+               dcbas_cap(np,max(ndcbas_max,1)), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      dcbas_glo = 0
+      dcbas_cap = 0
+
+      do itt = 1, np
+         ! Real functions, in the Kstart order the rest of DnC assumes.
+         kstart = 0
+         do jtt = 1, dcsubn(itt)
+            iat = dcsub(itt,jtt)
+            do j = quick_basis%first_basis_function(iat), &
+                   quick_basis%last_basis_function(iat)
+               loc = kstart + j - quick_basis%first_basis_function(iat) + 1
+               dcbas_glo(itt,loc) = j
+            enddo
+            kstart = kstart + quick_basis%last_basis_function(iat) &
+                            - quick_basis%first_basis_function(iat) + 1
+         enddo
+         if (kstart .ne. nbasisdc(itt)) then
+            ! The walk must land exactly on nbasisdc, or this map and the
+            ! rest of DnC disagree about what a local index means.
+            write(io,'(" DNCCAP: fragment ",i0," local index walk ended at ",i0, &
+               &" but nbasisdc is ",i0,".")') itt, kstart, nbasisdc(itt)
+            ierr = 59
+            return
+         endif
+
+         ! Cap functions, appended. dcbas_glo stays 0 for these: there is
+         ! no global index, which is the point.
+         do k = 1, dnc_cap_n(itt)
+            do j = 1, nbf_cap
+               loc = nbasisdc(itt) + (k-1)*nbf_cap + j
+               dcbas_cap(itt,loc) = k
+            enddo
+         enddo
+      enddo
+
+      ! Grow NNmax so the per-fragment arrays cover the extended space.
+      NNmax = max(NNmax, ndcbas_max)
+
+      grow = 1.0d0
+      if (nnmax_real .gt. 0) grow = (dble(ndcbas_max)/dble(nnmax_real))**2
+
+      write(io,'(a)')
+      write(io,'(" ======= DnC CAP BASIS INDEX SPACE (map only) =======")')
+      write(io,'("  basis functions per cap hydrogen = ",i0," (copied from atom ",i0,")")') &
+         nbf_cap, ih
+      write(io,'("  cap functions over all fragments = ",i0)') dnc_ncap_tot*nbf_cap
+      write(io,'("  largest fragment, real functions = ",i0)') nnmax_real
+      write(io,'("  largest fragment, with caps      = ",i0)') ndcbas_max
+      write(io,'("  NNmax raised to                  = ",i0)') NNmax
+      write(io,'("  per-fragment array growth factor = ",f8.3," (NNmax squared)")') grow
+      write(io,'("  Caps are appended after each fragment''s real functions and are")')
+      write(io,'("  absent from the global basis, so existing loops over 1..nbasisdc")')
+      write(io,'("  still address exactly the real functions. No basis data on the caps")')
+      write(io,'("  yet: every energy is unchanged at this step.")')
+      write(io,'(" ====================================================")')
+      write(io,'(a)')
+
+   end subroutine dnc_build_cap_basis_map
+
+   !--------------------------------------------------------------------!
+   ! ROUTE (a), STEP 2b: the capped sub-molecule of each fragment.      !
+   !                                                                    !
+   ! Option 1 was chosen for the basis: each fragment gets its OWN      !
+   ! basis, built over its own atoms, rather than cap shells being      !
+   ! spliced into the global shell arrays. A per-fragment basis needs a !
+   ! per-fragment ATOM list, because a shell's centre is addressed      !
+   ! through katom and then xyz -- there is no way to give a shell a    !
+   ! centre that is not an atom. That is what this routine builds.      !
+   !                                                                    !
+   ! Atom order matters and is fixed here: the fragment's real atoms in !
+   ! dcsub order first, then its caps. Real atoms first and in dcsub    !
+   ! order is what makes the basis-function order agree with            !
+   ! dnc_build_cap_basis_map, and so with the Kstart walk the rest of   !
+   ! DnC uses.                                                          !
+   !                                                                    !
+   ! ATOM LISTS ONLY at this step. No basis is built, no integral is    !
+   ! computed, no energy changes.                                       !
+   !--------------------------------------------------------------------!
+   subroutine dnc_build_submols(io, ierr)
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_divcon_module, only: np, dcsub, dcsubn, nbasisdc
+      use quick_constants_module, only: BOHRS_TO_A
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: itt, jtt, k, a, iat, ialloc
+      integer :: natmax, nattot, nodd, nelec_capped, nelmin, nelmax
+      double precision :: d, dmin, dmax
+
+      if (.not.allocated(dnc_cap_n) .or. .not.allocated(dnc_cap_xyz)) then
+         ierr = 59
+         return
+      endif
+
+      if (allocated(dnc_sub_nat)) deallocate(dnc_sub_nat)
+      allocate(dnc_sub_nat(np), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+
+      natmax = 0
+      nattot = 0
+      do itt = 1, np
+         dnc_sub_nat(itt) = dcsubn(itt) + dnc_cap_n(itt)
+         natmax = max(natmax, dnc_sub_nat(itt))
+         nattot = nattot + dnc_sub_nat(itt)
+      enddo
+
+      if (allocated(dnc_sub_z))   deallocate(dnc_sub_z)
+      if (allocated(dnc_sub_glo)) deallocate(dnc_sub_glo)
+      if (allocated(dnc_sub_xyz)) deallocate(dnc_sub_xyz)
+      allocate(dnc_sub_z(np,max(natmax,1)), &
+               dnc_sub_glo(np,max(natmax,1)), &
+               dnc_sub_xyz(3,max(natmax,1),np), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      dnc_sub_z = 0
+      dnc_sub_glo = 0
+      dnc_sub_xyz = 0.0d0
+
+      nodd = 0
+      nelmin = huge(1)
+      nelmax = 0
+      dmin = huge(1.0d0)
+      dmax = 0.0d0
+
+      do itt = 1, np
+         a = 0
+         ! Real atoms, in dcsub order.
+         do jtt = 1, dcsubn(itt)
+            iat = dcsub(itt,jtt)
+            a = a + 1
+            dnc_sub_z(itt,a)     = quick_molspec%iattype(iat)
+            dnc_sub_glo(itt,a)   = iat
+            dnc_sub_xyz(1:3,a,itt) = quick_molspec%xyz(1:3,iat)
+         enddo
+         ! Caps, appended. glo stays 0: a cap is not a global atom.
+         do k = 1, dnc_cap_n(itt)
+            a = a + 1
+            dnc_sub_z(itt,a)     = 1
+            dnc_sub_glo(itt,a)   = 0
+            dnc_sub_xyz(1:3,a,itt) = dnc_cap_xyz(1:3,k,itt)
+         enddo
+         if (a .ne. dnc_sub_nat(itt)) then
+            ierr = 59
+            return
+         endif
+
+         ! Electron count of the capped sub-molecule. Each cap hydrogen
+         ! brings one electron, so a fragment that was closed shell can
+         ! become open shell purely by being capped an odd number of
+         ! times. Counted and reported here because it is cheap to see
+         ! now and expensive to discover in step 3.
+         nelec_capped = 0
+         do jtt = 1, dcsubn(itt)
+            nelec_capped = nelec_capped + quick_molspec%iattype(dcsub(itt,jtt))
+         enddo
+         nelec_capped = nelec_capped + dnc_cap_n(itt)
+         if (mod(nelec_capped,2) .ne. 0) nodd = nodd + 1
+         nelmin = min(nelmin, nelec_capped)
+         nelmax = max(nelmax, nelec_capped)
+
+         ! Closest approach between a cap and any real atom of the SAME
+         ! fragment: a cap sitting on top of one of its own fragment's
+         ! atoms would make that fragment's own overlap singular, which
+         ! is a different and worse problem than the known near-coincidence
+         ! with the NEXT fragment's atoms.
+         do k = 1, dnc_cap_n(itt)
+            do jtt = 1, dcsubn(itt)
+               iat = dcsub(itt,jtt)
+               d = sqrt(sum((dnc_cap_xyz(1:3,k,itt)-quick_molspec%xyz(1:3,iat))**2)) &
+                   * BOHRS_TO_A
+               dmin = min(dmin, d)
+               dmax = max(dmax, d)
+            enddo
+         enddo
+      enddo
+
+      write(io,'(a)')
+      write(io,'(" ======= DnC CAPPED SUB-MOLECULES (atom lists only) =======")')
+      write(io,'("  fragments                        = ",i0)') np
+      write(io,'("  largest sub-molecule             = ",i0," atoms")') natmax
+      write(io,'("  atoms over all sub-molecules     = ",i0," (global natom = ",i0,")")') &
+         nattot, natom
+      write(io,'("  capped electron count            = ",i0," to ",i0)') nelmin, nelmax
+      if (dmax .gt. 0.0d0) then
+         write(io,'("  cap to own-fragment atom, closest= ",f8.3," A")') dmin
+      endif
+      if (nodd .gt. 0) then
+         write(io,'("  WARNING: ",i0," of ",i0," capped sub-molecules have an ODD electron")') &
+            nodd, np
+         write(io,'("  count. Each cap hydrogen adds one electron, so an odd number of")')
+         write(io,'("  caps flips a fragment''s parity. A closed-shell solve is not")')
+         write(io,'("  possible for those fragments as they stand -- step 3 has to")')
+         write(io,'("  decide this deliberately, not discover it. The DnC Fermi level")')
+         write(io,'("  assigns fractional occupations, so this may be tolerable here in")')
+         write(io,'("  a way it is not for MFCC, but it must be reasoned about.")')
+      else
+         write(io,'("  Every capped sub-molecule has an even electron count.")')
+      endif
+      write(io,'(" ==========================================================")')
+      write(io,'(a)')
+
+   end subroutine dnc_build_submols
+
+
+   !--------------------------------------------------------------------!
+   ! ROUTE (a), STEP 2c: the per-fragment basis itself.                 !
+   !                                                                    !
+   ! Step 2 gave every fragment an index space with room for its caps.  !
+   ! Those cap indices had no basis DATA behind them: no exponents, no  !
+   ! coefficients, and no centre the integral engine could evaluate     !
+   ! over. This step supplies them, by option 1 of the two recorded in  !
+   ! 06_CAPPING_OPTION.md: each fragment gets its OWN basis, built over !
+   ! its own capped sub-molecule, rather than cap shells being spliced  !
+   ! into the global shell arrays.                                     !
+   !                                                                    !
+   ! HOW. readbasis is allowed to overwrite the global quick_basis in   !
+   ! place for the sub-molecule, and the global contents are put back   !
+   ! afterwards. Three things make that work:                          !
+   !                                                                    !
+   !  1. Every array is already allocated at global size and every      !
+   !     allocate_quick_basis guard is ".not. allocated", so a fragment !
+   !     smaller than the whole molecule reuses the global allocations  !
+   !     untouched. Nothing is freed, so nothing the DnC loop owns --   !
+   !     quick_qm_struct above all -- is disturbed. This is the one     !
+   !     substantive difference from mfcc_run_submol, which DOES free   !
+   !     quick_qm_struct because each MFCC fragment is an independent    !
+   !     SCF; here the global density must survive the swap.            !
+   !  2. A fragment LARGER than the global basis would be written into  !
+   !     undersized arrays instead of reallocated ones, which is silent !
+   !     memory corruption. So the sizes are predicted by this module   !
+   !     and checked BEFORE readbasis runs, not after.                  !
+   !  3. Only scalars and array contents change, never shapes, so the   !
+   !     restore is a set of array copies.                             !
+   !                                                                    !
+   ! SCOPE. CPU closed-shell DnC energy only, the path route (a) is     !
+   ! measured on. On any other path Apri/Kpri/Ppri/Xcoeff are dense     !
+   ! per-primitive-pair tables that would have to be rebuilt per        !
+   ! fragment by getEriPrecomputables, and that lives in eri.fh, which  !
+   ! uses THIS module -- calling it from here would be a circular       !
+   ! module dependency. Refused with a message rather than worked       !
+   ! around, because the alternative is a fragment running against      !
+   ! another fragment's primitive-pair table.                           !
+   !                                                                    !
+   ! This step builds and CHECKS the fragment bases. It does not yet    !
+   ! build a fragment operator, so no energy changes.                   !
+   !--------------------------------------------------------------------!
+
+   !--------------------------------------------------------------------!
+   ! Shells and primitives carried by each global atom, from the global !
+   ! shell list. Every atom of one element carries the same shells, so  !
+   ! this table also gives a cap hydrogen's counts via dnc_cap_ref_at.  !
+   !--------------------------------------------------------------------!
+   subroutine dnc_basis_atom_shells(ierr)
+      use quick_basis_module, only: quick_basis, nshell
+      use quick_molspec_module, only: natom
+      implicit none
+      integer, intent(inout) :: ierr
+      integer :: i, iat, ialloc
+
+      if (allocated(g_nsh_at)) deallocate(g_nsh_at)
+      if (allocated(g_npr_at)) deallocate(g_npr_at)
+      allocate(g_nsh_at(natom), g_npr_at(natom), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      g_nsh_at = 0
+      g_npr_at = 0
+
+      do i = 1, nshell
+         iat = quick_basis%katom(i)
+         if (iat .lt. 1 .or. iat .gt. natom) then
+            ierr = 59
+            return
+         endif
+         g_nsh_at(iat) = g_nsh_at(iat) + 1
+         g_npr_at(iat) = g_npr_at(iat) + quick_basis%kprim(i)
+      enddo
+
+   end subroutine dnc_basis_atom_shells
+
+
+   !--------------------------------------------------------------------!
+   ! Sizes of fragment itt's basis, predicted from the global per-atom  !
+   ! shell structure. Independent of readbasis on purpose: these are    !
+   ! the numbers the size guard is checked against, so deriving them    !
+   ! from readbasis's own output would check nothing.                   !
+   !--------------------------------------------------------------------!
+   subroutine dnc_frag_basis_sizes(itt, nsh_k, nbf_k, npr_k, ierr)
+      implicit none
+      integer, intent(in) :: itt
+      integer, intent(out) :: nsh_k, nbf_k, npr_k
+      integer, intent(inout) :: ierr
+      integer :: a, iat
+
+      nsh_k = 0
+      nbf_k = 0
+      npr_k = 0
+
+      if (.not.allocated(g_nsh_at) .or. .not.allocated(dnc_sub_nat) &
+          .or. .not.allocated(g_fbf)) then
+         ierr = 59
+         return
+      endif
+      if (dnc_cap_ref_at .lt. 1) then
+         ierr = 59
+         return
+      endif
+
+      do a = 1, dnc_sub_nat(itt)
+         iat = dnc_sub_glo(itt,a)
+         if (iat .eq. 0) iat = dnc_cap_ref_at
+         nsh_k = nsh_k + g_nsh_at(iat)
+         npr_k = npr_k + g_npr_at(iat)
+         nbf_k = nbf_k + (g_lbf(iat) - g_fbf(iat) + 1)
+      enddo
+
+   end subroutine dnc_frag_basis_sizes
+
+
+   !--------------------------------------------------------------------!
+   ! Save the global basis and molecular specification. Called once,    !
+   ! before the first fragment basis is installed.                      !
+   !--------------------------------------------------------------------!
+   subroutine dnc_basis_save_global(ierr)
+      use quick_basis_module, only: quick_basis, nbasis, nshell, nprim, jshell, jbasis, &
+                                    maxcontract, ncontract, itype, aexp, dcoeff, &
+                                    Ycutoff, cutmatrix
+      use quick_molspec_module, only: quick_molspec, natom, xyz
+      implicit none
+      integer, intent(inout) :: ierr
+
+      g_nbasis      = nbasis
+      g_nshell      = nshell
+      g_nprim       = nprim
+      g_jshell      = jshell
+      g_jbasis      = jbasis
+      g_maxcontract = maxcontract
+      g_natom       = natom
+      g_nelec       = quick_molspec%nelec
+      g_nelecb      = quick_molspec%nelecb
+      g_molchg      = quick_molspec%molchg
+      g_imult       = quick_molspec%imult
+
+      ! Allocatable assignment: each target takes the shape of its source,
+      ! so the restore is shape-exact without any size bookkeeping here.
+      g_kstart    = quick_basis%kstart
+      g_katom     = quick_basis%katom
+      g_ktype     = quick_basis%ktype
+      g_kprim     = quick_basis%kprim
+      g_qnumber   = quick_basis%Qnumber
+      g_qstart    = quick_basis%Qstart
+      g_qfinal    = quick_basis%Qfinal
+      g_ksumtype  = quick_basis%Ksumtype
+      g_gcexpomin = quick_basis%gcexpomin
+      g_qsbasis   = quick_basis%Qsbasis
+      g_qfbasis   = quick_basis%Qfbasis
+      g_ncenter   = quick_basis%ncenter
+      g_klmn      = quick_basis%KLMN
+      g_cons      = quick_basis%cons
+      g_gcexpo    = quick_basis%gcexpo
+      g_gccoeff   = quick_basis%gccoeff
+      g_unnorm    = quick_basis%unnorm_gccoeff
+      g_fbf       = quick_basis%first_basis_function
+      g_lbf       = quick_basis%last_basis_function
+      g_fsbf      = quick_basis%first_shell_basis_function
+      g_lsbf      = quick_basis%last_shell_basis_function
+      g_ncontract = ncontract
+      g_itype     = itype
+      g_aexp      = aexp
+      g_dcoeff    = dcoeff
+      g_ycutoff   = Ycutoff
+      g_cutmatrix = cutmatrix
+      g_iattype   = quick_molspec%iattype
+      g_xyz       = xyz
+      g_chg       = quick_molspec%chg
+
+      call dnc_basis_atom_shells(ierr)
+      if (ierr /= 0) return
+
+      dnc_glob_saved = .true.
+
+   end subroutine dnc_basis_save_global
+
+
+   !--------------------------------------------------------------------!
+   ! Put the global basis and molecular specification back.             !
+   !--------------------------------------------------------------------!
+   subroutine dnc_frag_basis_exit(ierr)
+      use quick_basis_module, only: quick_basis, nbasis, nshell, nprim, jshell, jbasis, &
+                                    maxcontract, ncontract, itype, aexp, dcoeff, &
+                                    Ycutoff, cutmatrix
+      use quick_molspec_module, only: quick_molspec, natom, xyz
+      implicit none
+      integer, intent(inout) :: ierr
+
+      if (.not. dnc_glob_saved) then
+         ierr = 59
+         return
+      endif
+
+      nbasis      = g_nbasis
+      nshell      = g_nshell
+      nprim       = g_nprim
+      jshell      = g_jshell
+      jbasis      = g_jbasis
+      maxcontract = g_maxcontract
+      natom       = g_natom
+      quick_molspec%nelec  = g_nelec
+      quick_molspec%nelecb = g_nelecb
+      quick_molspec%molchg = g_molchg
+      quick_molspec%imult  = g_imult
+
+      quick_basis%kstart    = g_kstart
+      quick_basis%katom     = g_katom
+      quick_basis%ktype     = g_ktype
+      quick_basis%kprim     = g_kprim
+      quick_basis%Qnumber   = g_qnumber
+      quick_basis%Qstart    = g_qstart
+      quick_basis%Qfinal    = g_qfinal
+      quick_basis%Ksumtype  = g_ksumtype
+      quick_basis%gcexpomin = g_gcexpomin
+      quick_basis%Qsbasis   = g_qsbasis
+      quick_basis%Qfbasis   = g_qfbasis
+      quick_basis%ncenter   = g_ncenter
+      quick_basis%KLMN      = g_klmn
+      quick_basis%cons      = g_cons
+      quick_basis%gcexpo    = g_gcexpo
+      quick_basis%gccoeff   = g_gccoeff
+      quick_basis%unnorm_gccoeff = g_unnorm
+      quick_basis%first_basis_function       = g_fbf
+      quick_basis%last_basis_function        = g_lbf
+      quick_basis%first_shell_basis_function = g_fsbf
+      quick_basis%last_shell_basis_function  = g_lsbf
+      ncontract = g_ncontract
+      itype     = g_itype
+      aexp      = g_aexp
+      dcoeff    = g_dcoeff
+      Ycutoff   = g_ycutoff
+      cutmatrix = g_cutmatrix
+      quick_molspec%iattype = g_iattype
+      xyz                   = g_xyz
+      quick_molspec%chg     = g_chg
+
+   end subroutine dnc_frag_basis_exit
+
+
+   !--------------------------------------------------------------------!
+   ! Install fragment itt's capped sub-molecule as the current molecule !
+   ! and build its basis.                                               !
+   !--------------------------------------------------------------------!
+   subroutine dnc_frag_basis_enter(itt, io, ierr)
+      use quick_basis_module, only: quick_basis, nbasis, nshell, nprim, jshell, jbasis, &
+                                    maxcontract, normalize_basis, dc_eri_onthefly
+      use quick_cutoff_module, only: schwarzoff
+      use quick_molspec_module, only: quick_molspec, natom, xyz
+      use quick_divcon_module, only: np
+      implicit none
+      integer, intent(in) :: itt, io
+      integer, intent(inout) :: ierr
+
+      integer :: a, nsh_k, nbf_k, npr_k, ibs, ibf, nel
+
+      if (itt .lt. 1 .or. itt .gt. np) then
+         ierr = 59
+         return
+      endif
+      if (.not.allocated(dnc_sub_nat)) then
+         ierr = 59
+         return
+      endif
+
+      ! The dense per-primitive-pair tables would have to be rebuilt per
+      ! fragment, and the routine that does that cannot be reached from
+      ! here without a circular module dependency. See the SCOPE note above.
+      if (.not. dc_eri_onthefly()) then
+         write(io,'(" DNCCAP: the per-fragment basis is implemented for the CPU")')
+         write(io,'(" divide-and-conquer ENERGY path only. On this path the dense")')
+         write(io,'(" Apri/Kpri/Ppri/Xcoeff primitive-pair tables are not used, so a")')
+         write(io,'(" fragment basis needs no rebuild of them. On GPU, gradient or MP2")')
+         write(io,'(" runs they are used, and rebuilding them per fragment has to be")')
+         write(io,'(" wired in before capping can run there.")')
+         ierr = 59
+         return
+      endif
+
+      if (.not. dnc_glob_saved) then
+         call dnc_basis_save_global(ierr)
+         if (ierr /= 0) return
+      endif
+
+      !--------------------------------------------------------------
+      ! Size guard, BEFORE readbasis. See point 2 of the banner: the
+      ! arrays are not going to be reallocated, so a fragment bigger
+      ! than the global basis would be written past the end of them.
+      !--------------------------------------------------------------
+      call dnc_frag_basis_sizes(itt, nsh_k, nbf_k, npr_k, ierr)
+      if (ierr /= 0) return
+
+      if (dnc_sub_nat(itt) .gt. g_natom .or. nsh_k .gt. g_nshell &
+          .or. nbf_k .gt. g_nbasis .or. npr_k .gt. g_jbasis) then
+         write(io,'(" DNCCAP: capped fragment ",i0," is larger than the whole molecule:")') itt
+         write(io,'("   atoms  ",i0," of ",i0,"   shells ",i0," of ",i0)') &
+            dnc_sub_nat(itt), g_natom, nsh_k, g_nshell
+         write(io,'("   basis  ",i0," of ",i0,"   prims  ",i0," of ",i0)') &
+            nbf_k, g_nbasis, npr_k, g_jbasis
+         write(io,'(" The fragment basis is built by overwriting the global basis arrays")')
+         write(io,'(" in place, which only works while every fragment fits inside them.")')
+         write(io,'(" A partition this coarse has nothing to gain from capping anyway:")')
+         write(io,'(" use a smaller DNCRB, or run without DNCCAP.")')
+         ierr = 59
+         return
+      endif
+
+      ! Predicted basis size must agree with step 2's index space. These are
+      ! two independent derivations -- this one from the global per-atom
+      ! basis ranges, step 2's from nbasisdc plus nbf_cap per cap -- so a
+      ! disagreement means one of them is wrong about the fragment.
+      if (allocated(ndcbas)) then
+         if (nbf_k .ne. ndcbas(itt)) then
+            write(io,'(" DNCCAP: fragment ",i0," basis size is ",i0," by atom ranges but ",i0)') &
+               itt, nbf_k, ndcbas(itt)
+            write(io,'(" by the step 2 index space. The two must agree.")')
+            ierr = 59
+            return
+         endif
+      endif
+
+      !--------------------------------------------------------------
+      ! Install the sub-molecule. Coordinates are already in Bohr.
+      ! The electron count is set from the nuclei WITHOUT refusing an
+      ! odd total: a fragment capped an odd number of times has odd
+      ! parity, and 5 of 14 do at DNCRB=4 on the glycine hexamer. DnC
+      ! shares one Fermi level across fragments and allows fractional
+      ! occupations, so odd parity is not by itself fatal the way it is
+      ! for MFCC. What to DO with the cap electrons is step 3's
+      ! decision; this routine only records the count.
+      !--------------------------------------------------------------
+      natom = dnc_sub_nat(itt)
+      nel = 0
+      do a = 1, natom
+         quick_molspec%iattype(a) = dnc_sub_z(itt,a)
+         quick_molspec%chg(a)     = dble(dnc_sub_z(itt,a))
+         xyz(1:3,a)               = dnc_sub_xyz(1:3,a,itt)
+         nel = nel + dnc_sub_z(itt,a)
+      enddo
+      quick_molspec%nelec  = nel
+      quick_molspec%nelecb = nel/2
+      quick_molspec%molchg = 0
+      quick_molspec%imult  = 1
+
+      call readbasis(natom, 1, natom, ibs, ibf, ierr)
+      if (ierr /= 0) return
+
+      if (nbasis .ne. nbf_k .or. nshell .ne. nsh_k) then
+         write(io,'(" DNCCAP: readbasis gave fragment ",i0," nbasis ",i0," nshell ",i0)') &
+            itt, nbasis, nshell
+         write(io,'(" where the predicted sizes were ",i0," and ",i0,".")') nbf_k, nsh_k
+         ierr = 59
+         return
+      endif
+
+      call normalize_basis()
+      call schwarzoff
+
+   end subroutine dnc_frag_basis_enter
+
+
+   !--------------------------------------------------------------------!
+   ! THE GATE for step 2c.                                              !
+   !                                                                    !
+   ! A fragment basis is correct exactly when it is the global basis    !
+   ! restricted to the fragment's real atoms, plus a hydrogen basis on  !
+   ! each cap. So compare, function by function:                        !
+   !                                                                    !
+   !   real function j of fragment itt   <->   global function          !
+   !                                           dcbas_glo(itt,j)         !
+   !   cap  function                     <->   the corresponding        !
+   !                                           function of the          !
+   !                                           reference hydrogen       !
+   !                                                                    !
+   ! on exponents, contraction coefficients, the basis-set factor and   !
+   ! the Cartesian powers. Both sides come from the same basis file     !
+   ! through the same normalization, and normalization depends on       !
+   ! nothing positional, so agreement must be EXACT, not approximate.   !
+   ! Any deviation at all is a real disagreement.                       !
+   !                                                                    !
+   ! This checks the step 2 index map at the same time, and it needs no !
+   ! integrals and touches no global matrix, so it cannot perturb the   !
+   ! run it is checking.                                                !
+   !--------------------------------------------------------------------!
+   subroutine dnc_check_frag_basis(io, ierr)
+      use quick_basis_module, only: quick_basis, nbasis, nshell
+      use quick_size_module, only: MAXPRIM
+      use quick_divcon_module, only: np, nbasisdc
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: itt, j, g, k, p
+      integer :: nsh_min, nsh_max, nbf_min, nbf_max
+      integer :: ncmp_real, ncmp_cap, nbad
+      integer :: refs, nbf_ref
+      double precision :: dev, devmax
+
+      if (.not.allocated(dnc_sub_nat) .or. .not.allocated(dcbas_glo)) then
+         ierr = 59
+         return
+      endif
+
+      nsh_min = huge(1)
+      nsh_max = 0
+      nbf_min = huge(1)
+      nbf_max = 0
+      ncmp_real = 0
+      ncmp_cap = 0
+      nbad = 0
+      devmax = 0.0d0
+
+      do itt = 1, np
+
+         call dnc_frag_basis_enter(itt, io, ierr)
+         if (ierr /= 0) return
+
+         nsh_min = min(nsh_min, nshell)
+         nsh_max = max(nsh_max, nshell)
+         nbf_min = min(nbf_min, nbasis)
+         nbf_max = max(nbf_max, nbasis)
+
+         ! Real functions against the global basis.
+         do j = 1, nbasisdc(itt)
+            g = dcbas_glo(itt,j)
+            if (g .lt. 1 .or. g .gt. g_nbasis) then
+               nbad = nbad + 1
+               cycle
+            endif
+            ncmp_real = ncmp_real + 1
+            dev = abs(quick_basis%cons(j) - g_cons(g))
+            do p = 1, 3
+               dev = max(dev, dble(abs(quick_basis%KLMN(p,j) - g_klmn(p,g))))
+            enddo
+            do p = 1, MAXPRIM
+               dev = max(dev, abs(quick_basis%gcexpo(p,j)  - g_gcexpo(p,g)))
+               dev = max(dev, abs(quick_basis%gccoeff(p,j) - g_gccoeff(p,g)))
+            enddo
+            if (dev .gt. 0.0d0) nbad = nbad + 1
+            devmax = max(devmax, dev)
+         enddo
+
+         ! Cap functions against the reference hydrogen's functions.
+         refs = g_fbf(dnc_cap_ref_at)
+         nbf_ref = g_lbf(dnc_cap_ref_at) - g_fbf(dnc_cap_ref_at) + 1
+         do j = nbasisdc(itt) + 1, nbasis
+            k = mod(j - nbasisdc(itt) - 1, nbf_ref)
+            g = refs + k
+            if (g .lt. 1 .or. g .gt. g_nbasis) then
+               nbad = nbad + 1
+               cycle
+            endif
+            ncmp_cap = ncmp_cap + 1
+            dev = abs(quick_basis%cons(j) - g_cons(g))
+            do p = 1, 3
+               dev = max(dev, dble(abs(quick_basis%KLMN(p,j) - g_klmn(p,g))))
+            enddo
+            do p = 1, MAXPRIM
+               dev = max(dev, abs(quick_basis%gcexpo(p,j)  - g_gcexpo(p,g)))
+               dev = max(dev, abs(quick_basis%gccoeff(p,j) - g_gccoeff(p,g)))
+            enddo
+            if (dev .gt. 0.0d0) nbad = nbad + 1
+            devmax = max(devmax, dev)
+         enddo
+
+         call dnc_frag_basis_exit(ierr)
+         if (ierr /= 0) return
+      enddo
+
+      write(io,'(a)')
+      write(io,'(" ======= DnC PER-FRAGMENT BASIS (step 2c) =======")')
+      write(io,'("  fragments built                  = ",i0)') np
+      write(io,'("  fragment shells                  = ",i0," to ",i0, &
+         &"  (global ",i0,")")') nsh_min, nsh_max, g_nshell
+      write(io,'("  fragment basis functions         = ",i0," to ",i0, &
+         &"  (global ",i0,")")') nbf_min, nbf_max, g_nbasis
+      write(io,'("  real functions checked vs global = ",i0)') ncmp_real
+      write(io,'("  cap functions checked vs H       = ",i0)') ncmp_cap
+      write(io,'("  largest deviation                = ",es12.4)') devmax
+      if (nbad .gt. 0) then
+         write(io,'("  FAILED: ",i0," basis functions disagree. A fragment basis must be")') nbad
+         write(io,'("  the global basis restricted to its atoms, exactly.")')
+         write(io,'(" ================================================")')
+         ierr = 59
+         return
+      endif
+      write(io,'("  Every fragment basis function matches its global counterpart")')
+      write(io,'("  exactly, and the global basis was restored unchanged.")')
+      write(io,'(" ================================================")')
+      write(io,'(a)')
+
+   end subroutine dnc_check_frag_basis
 
 
    subroutine mm_embed_set_frag(itt, ierr)

@@ -55,7 +55,8 @@ subroutine inidivcon(natomsaved)
                                  iMmChgFile, mmChgFileName
   use quick_mm_embed_module, only: mm_embed_read, mm_embed_alloc_scratch, mm_embed_report, &
                                    mm_embed_check_order, mm_embed_build_bonds, &
-                                   dnc_build_caps, &
+                                   dnc_build_caps, dnc_build_cap_basis_map, &
+                                   dnc_build_submols, dnc_check_frag_basis, &
                                    mm_bond_count, mm_bond_at, &
                                    mm_embed_build_pairmap, mm_pair_active, &
                                    mm_embed_build_distmap, mm_dist_active
@@ -942,6 +943,38 @@ subroutine inidivcon(natomsaved)
      do i=1,np
         NNmax=max(NNmax,nbasisdc(i))
      enddo
+
+     ! DNCCAP step 2: build the extended per-fragment index space and let it
+     ! raise NNmax, so the per-fragment arrays allocated below are big enough
+     ! for the cap block. Placed here because nbasisdc and NNmax have just
+     ! been computed from the final partition and the allocations have not
+     ! happened yet.
+     if (quick_method%dnccap) then
+        mmierr = 0
+        call dnc_build_cap_basis_map(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'Could not build the DnC cap basis index space.')
+           call quick_exit(iOutFile,1)
+        endif
+        mmierr = 0
+        call dnc_build_submols(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'Could not build the DnC capped sub-molecule atom lists.')
+           call quick_exit(iOutFile,1)
+        endif
+        ! DNCCAP step 2c: build each fragment's own basis over its capped
+        ! sub-molecule and check it against the global basis. Done here, once,
+        ! rather than inside the SCF loop, and the global basis is restored
+        ! before this returns -- so a failure is caught before any fragment
+        ! operator is built on a wrong basis.
+        mmierr = 0
+        call dnc_check_frag_basis(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'The DnC per-fragment basis failed its check against the global basis.')
+           call quick_exit(iOutFile,1)
+        endif
+        call flush(iOutFile)
+     endif
 
      ! Max atoms in any one fragment's dcsub, now that elimination has settled
      ! and dcsubn holds its final values -- sizes dclogic (below) to exactly
