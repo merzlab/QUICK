@@ -64,6 +64,7 @@ module quick_mm_embed_module
    public :: dnc_cap_ref_at
    public :: dnc_frag_basis_enter, dnc_frag_basis_exit, dnc_check_frag_basis
    public :: dnc_frag_overlap, dnc_check_frag_overlap
+   public :: dnc_cap_in_operator
    public :: mm_bond_count, mm_bond_at
    public :: mm_embed_build_pairmap, mm_pair_set_charges, mm_pair_restore_charges
    public :: mm_pair_common_frag, mm_quartet_shares_frag, mm_pair_active
@@ -154,6 +155,15 @@ module quick_mm_embed_module
    integer, allocatable :: dnc_sub_glo(:,:)     ! np x natmax, global atom or 0
    double precision, allocatable :: dnc_sub_xyz(:,:,:) ! 3 x natmax x np, Bohr
    integer :: dnc_cap_ref_at = 0                ! global H whose basis a cap copies
+
+   ! Step 4: are the caps allowed into the fragment OPERATOR, or only into
+   ! the geometry and the basis? .false. is step 4a, whose whole purpose is
+   ! to be checkable: with the caps out of the basis, the fragment basis
+   ! holds exactly the shells the MMSUBSYS screen keeps, so the
+   ! fragment-basis operator build must reproduce the global-index one bit
+   ! for bit. Turning this on is step 4b, after which there is no reference
+   ! to compare against, because the number IS the measurement.
+   logical :: dnc_cap_in_operator = .false.
 
    !--------------------------------------------------------------------!
    ! ROUTE (a) step 2c: the saved GLOBAL basis.                         !
@@ -1700,9 +1710,9 @@ contains
    ! the numbers the size guard is checked against, so deriving them    !
    ! from readbasis's own output would check nothing.                   !
    !--------------------------------------------------------------------!
-   subroutine dnc_frag_basis_sizes(itt, nsh_k, nbf_k, npr_k, ierr)
+   subroutine dnc_frag_basis_sizes(itt, nat_use, nsh_k, nbf_k, npr_k, ierr)
       implicit none
-      integer, intent(in) :: itt
+      integer, intent(in) :: itt, nat_use
       integer, intent(out) :: nsh_k, nbf_k, npr_k
       integer, intent(inout) :: ierr
       integer :: a, iat
@@ -1721,7 +1731,12 @@ contains
          return
       endif
 
-      do a = 1, dnc_sub_nat(itt)
+      if (nat_use .lt. 1 .or. nat_use .gt. dnc_sub_nat(itt)) then
+         ierr = 59
+         return
+      endif
+
+      do a = 1, nat_use
          iat = dnc_sub_glo(itt,a)
          if (iat .eq. 0) iat = dnc_cap_ref_at
          nsh_k = nsh_k + g_nsh_at(iat)
@@ -1865,17 +1880,29 @@ contains
    ! Install fragment itt's capped sub-molecule as the current molecule !
    ! and build its basis.                                               !
    !--------------------------------------------------------------------!
-   subroutine dnc_frag_basis_enter(itt, io, ierr)
+   !--------------------------------------------------------------------!
+   ! with_caps (default .true.) chooses between the fragment's capped    !
+   ! sub-molecule and its real atoms alone. The real-atoms-only form     !
+   ! exists so the operator build can be proved equivalent to the        !
+   ! existing global-index path before the caps are allowed to change    !
+   ! any number: with caps omitted, the fragment basis holds exactly the !
+   ! shells the MMSUBSYS screen keeps, so the two must agree bit for     !
+   ! bit. Because the real atoms come FIRST in dnc_sub_*, omitting the   !
+   ! caps is just a shorter atom count -- no separate list is needed.    !
+   !--------------------------------------------------------------------!
+   subroutine dnc_frag_basis_enter(itt, io, ierr, with_caps)
       use quick_basis_module, only: quick_basis, nbasis, nshell, nprim, jshell, jbasis, &
                                     maxcontract, normalize_basis, dc_eri_onthefly
       use quick_cutoff_module, only: schwarzoff
       use quick_molspec_module, only: quick_molspec, natom, xyz
-      use quick_divcon_module, only: np
+      use quick_divcon_module, only: np, dcsubn, nbasisdc
       implicit none
       integer, intent(in) :: itt, io
       integer, intent(inout) :: ierr
+      logical, intent(in), optional :: with_caps
 
-      integer :: a, nsh_k, nbf_k, npr_k, ibs, ibf, nel
+      integer :: a, nsh_k, nbf_k, npr_k, ibs, ibf, nel, nat_use
+      logical :: usecaps
 
       if (itt .lt. 1 .or. itt .gt. np) then
          ierr = 59
@@ -1910,6 +1937,14 @@ contains
          return
       endif
 
+      usecaps = .true.
+      if (present(with_caps)) usecaps = with_caps
+      if (usecaps) then
+         nat_use = dnc_sub_nat(itt)
+      else
+         nat_use = dcsubn(itt)
+      endif
+
       ! Unconditionally, every time. See the comment on dnc_glob_saved.
       call dnc_basis_save_global(ierr)
       if (ierr /= 0) return
@@ -1919,14 +1954,14 @@ contains
       ! arrays are not going to be reallocated, so a fragment bigger
       ! than the global basis would be written past the end of them.
       !--------------------------------------------------------------
-      call dnc_frag_basis_sizes(itt, nsh_k, nbf_k, npr_k, ierr)
+      call dnc_frag_basis_sizes(itt, nat_use, nsh_k, nbf_k, npr_k, ierr)
       if (ierr /= 0) return
 
-      if (dnc_sub_nat(itt) .gt. g_natom .or. nsh_k .gt. g_nshell &
+      if (nat_use .gt. g_natom .or. nsh_k .gt. g_nshell &
           .or. nbf_k .gt. g_nbasis .or. npr_k .gt. g_jbasis) then
-         write(io,'(" DNCCAP: capped fragment ",i0," is larger than the whole molecule:")') itt
+         write(io,'(" DNCCAP: fragment ",i0," is larger than the whole molecule:")') itt
          write(io,'("   atoms  ",i0," of ",i0,"   shells ",i0," of ",i0)') &
-            dnc_sub_nat(itt), g_natom, nsh_k, g_nshell
+            nat_use, g_natom, nsh_k, g_nshell
          write(io,'("   basis  ",i0," of ",i0,"   prims  ",i0," of ",i0)') &
             nbf_k, g_nbasis, npr_k, g_jbasis
          write(io,'(" The fragment basis is built by overwriting the global basis arrays")')
@@ -1941,11 +1976,21 @@ contains
       ! two independent derivations -- this one from the global per-atom
       ! basis ranges, step 2's from nbasisdc plus nbf_cap per cap -- so a
       ! disagreement means one of them is wrong about the fragment.
-      if (allocated(ndcbas)) then
+      if (allocated(ndcbas) .and. usecaps) then
          if (nbf_k .ne. ndcbas(itt)) then
             write(io,'(" DNCCAP: fragment ",i0," basis size is ",i0," by atom ranges but ",i0)') &
                itt, nbf_k, ndcbas(itt)
             write(io,'(" by the step 2 index space. The two must agree.")')
+            ierr = 59
+            return
+         endif
+      else if (.not. usecaps) then
+         ! Without the caps the fragment basis must come out at exactly
+         ! DnC's own nbasisdc -- that equality is what makes the capless
+         ! operator build comparable to the existing global-index path.
+         if (nbf_k .ne. nbasisdc(itt)) then
+            write(io,'(" DNCCAP: fragment ",i0," capless basis size is ",i0," but nbasisdc is ",i0,".")') &
+               itt, nbf_k, nbasisdc(itt)
             ierr = 59
             return
          endif
@@ -1961,7 +2006,7 @@ contains
       ! for MFCC. What to DO with the cap electrons is step 3's
       ! decision; this routine only records the count.
       !--------------------------------------------------------------
-      natom = dnc_sub_nat(itt)
+      natom = nat_use
       nel = 0
       do a = 1, natom
          quick_molspec%iattype(a) = dnc_sub_z(itt,a)
