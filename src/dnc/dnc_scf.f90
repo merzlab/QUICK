@@ -1176,6 +1176,22 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       ! What we want to do is to transfer them to full-system density matrix
       !------------------------------------------------
       ! Xiao HE reconsider buffer area 07/17/2008
+      !
+      ! DNCCAP (route (a) capping): this walk is also what keeps the cap
+      ! electrons out of the global density, and it must stay that way. It
+      ! iterates dcsub's REAL atoms and addresses them through
+      ! first_basis_function/last_basis_function, i.e. global basis indices. A
+      ! cap function has no global index (dcbas_glo is 0 for every cap), so cap
+      ! density is never scattered into quick_qm_struct%dense, and since the
+      ! Fermi search counts electrons as Tr(P S) over the global basis, cap
+      ! electrons are never counted either. That is the projection the capping
+      ! plan called for, and it is free.
+      !
+      ! Do NOT widen these bounds to ndcbas(itt) when the capped operator is
+      ! wired up. Adding the cap block to the global density with no
+      ! compensating term is precisely the -70.5 Hartree bookkeeping failure
+      ! measured earlier in this work. The capped block belongs in the
+      ! fragment's own operator and energy, not in the global density.
       do itt=1,np
          Kstart1=0
          do jtt=1,dcsubn(itt)

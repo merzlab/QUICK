@@ -63,6 +63,7 @@ module quick_mm_embed_module
    public :: dnc_build_submols, dnc_sub_nat, dnc_sub_z, dnc_sub_glo, dnc_sub_xyz
    public :: dnc_cap_ref_at
    public :: dnc_frag_basis_enter, dnc_frag_basis_exit, dnc_check_frag_basis
+   public :: dnc_frag_overlap, dnc_check_frag_overlap
    public :: mm_bond_count, mm_bond_at
    public :: mm_embed_build_pairmap, mm_pair_set_charges, mm_pair_restore_charges
    public :: mm_pair_common_frag, mm_quartet_shares_frag, mm_pair_active
@@ -168,7 +169,20 @@ module quick_mm_embed_module
    ! the whole mechanism memory-safe, and it is checked BEFORE readbasis !
    ! runs, from sizes this module predicts itself.                       !
    !--------------------------------------------------------------------!
+   ! Saved on EVERY enter, not once. The global state is not a constant:
+   ! Ycutoff and cutmatrix are allocated by readbasis but only FILLED by
+   ! schwarzoff, which main calls after inidivcon. A snapshot taken at
+   ! inidivcon time therefore holds unfilled screens, and restoring it at a
+   ! later call site writes zeros over the real ones -- after which the
+   ! Schwarz test rejects every shell quartet and each fragment converges its
+   ! bare one-electron Hamiltonian. That cost a wrong energy
+   ! (-3997.41 against -1299.50 on gly6) and was caught only by the
+   ! bit-identical-energy check, not by the step 2c gate, which passed
+   ! because at inidivcon time it saved zeros and restored zeros. Save at
+   ! enter, restore at exit, and the question of what is live when cannot
+   ! arise.
    logical, private :: dnc_glob_saved = .false.
+   logical, private :: dnc_in_frag = .false.
    integer, private :: g_nbasis = 0, g_nshell = 0, g_nprim = 0
    integer, private :: g_jshell = 0, g_jbasis = 0, g_maxcontract = 0
    integer, private :: g_natom = 0, g_nelec = 0, g_nelecb = 0
@@ -1794,7 +1808,7 @@ contains
       implicit none
       integer, intent(inout) :: ierr
 
-      if (.not. dnc_glob_saved) then
+      if (.not. dnc_glob_saved .or. .not. dnc_in_frag) then
          ierr = 59
          return
       endif
@@ -1842,6 +1856,8 @@ contains
       xyz                   = g_xyz
       quick_molspec%chg     = g_chg
 
+      dnc_in_frag = .false.
+
    end subroutine dnc_frag_basis_exit
 
 
@@ -1884,10 +1900,19 @@ contains
          return
       endif
 
-      if (.not. dnc_glob_saved) then
-         call dnc_basis_save_global(ierr)
-         if (ierr /= 0) return
+      ! Nested entry would make the second save capture a FRAGMENT as the
+      ! global state, and the restore would then install that fragment
+      ! permanently. Refuse rather than corrupt.
+      if (dnc_in_frag) then
+         write(io,'(" DNCCAP: dnc_frag_basis_enter called while a fragment basis was")')
+         write(io,'(" already installed. Every enter must be matched by an exit.")')
+         ierr = 59
+         return
       endif
+
+      ! Unconditionally, every time. See the comment on dnc_glob_saved.
+      call dnc_basis_save_global(ierr)
+      if (ierr /= 0) return
 
       !--------------------------------------------------------------
       ! Size guard, BEFORE readbasis. See point 2 of the banner: the
@@ -1962,6 +1987,8 @@ contains
 
       call normalize_basis()
       call schwarzoff
+
+      dnc_in_frag = .true.
 
    end subroutine dnc_frag_basis_enter
 
@@ -2097,6 +2124,263 @@ contains
       write(io,'(a)')
 
    end subroutine dnc_check_frag_basis
+
+
+   !--------------------------------------------------------------------!
+   ! ROUTE (a), STEP 3: electron bookkeeping and the capped overlap.    !
+   !                                                                    !
+   ! THE BOOKKEEPING DECISION, AND WHY IT NEEDS NO CODE.                !
+   !                                                                    !
+   ! The plan posed this as a choice: either the cap electrons enter    !
+   ! the Fermi-level target and are removed by a projection when the    !
+   ! global density is assembled, or the target is corrected for them.  !
+   ! Reading the existing search settles it -- the first option is      !
+   ! already what the code does, for two independent reasons:           !
+   !                                                                    !
+   !  1. The electron count is NOT a sum of fragment occupations. It is !
+   !     Tr(P S) over the GLOBAL basis (dnc_scf.f90, fermiSCF):         !
+   !         temp = sum_ij dense(j,i) * s(j,i);  diff = |temp - nelec|  !
+   !     so only what reaches quick_qm_struct%dense is ever counted.    !
+   !  2. The gather that fills dense walks dcsub's REAL atoms through   !
+   !     first_basis_function/last_basis_function -- global indices     !
+   !     (dnc_scf.f90, after the Pdcsub assembly). A cap has no global  !
+   !     index by construction: dcbas_glo is 0 for every cap function.  !
+   !     So cap density is never scattered into dense at all.           !
+   !                                                                    !
+   ! The projection is therefore automatic, the Fermi target stays at   !
+   ! quick_molspec%nelec, and the Fermi level comes out of the          !
+   ! condition that the REAL-atom density holds the real molecule's     !
+   ! electrons. That is the physically right condition and it is also   !
+   ! MFCC's rule ("return the uncapped part") expressed in DnC's own    !
+   ! machinery. The 48 cap electrons live entirely in the part of each  !
+   ! fragment density that is discarded on gather.                      !
+   !                                                                    !
+   ! The one thing to protect is that gather bound. It must stay        !
+   ! nbasisdc(itt) and must NOT be widened to ndcbas(itt) when the rest !
+   ! of the capped path is wired up -- widening it is exactly the       !
+   ! -70.5 Hartree failure, because cap density would then be added to  !
+   ! the global density with no compensating term. A note to that       !
+   ! effect sits at the gather itself.                                  !
+   !                                                                    !
+   ! WHAT DOES NEED MEASURING, AND NOW.                                 !
+   !                                                                    !
+   ! divideX builds each fragment's canonical orthogonalisation as      !
+   !     Sminhalf(I) = EVAL1temp(I)**(-0.5d0)                           !
+   ! with NO screening of small or negative eigenvalues. The global     !
+   ! path refuses a near-singular basis (ierr = 46); this per-fragment  !
+   ! path has no such guard, so a capped fragment whose overlap matrix  !
+   ! is near-singular would produce a huge or NaN X_k and a plausible,  !
+   ! wrong answer. A cap hydrogen is placed at bonding distance from    !
+   ! its anchor, which is normal, but it is also placed where the NEXT  !
+   ! fragment's atom sits -- and whether that endangers a fragment's    !
+   ! OWN overlap is a question about basis-function overlap, not about  !
+   ! interatomic distance, so it has to be measured rather than argued. !
+   ! That measurement is the gate below, and it is a go/no-go for the   !
+   ! whole capped route.                                                !
+   !--------------------------------------------------------------------!
+
+   !--------------------------------------------------------------------!
+   ! Overlap matrix of fragment itt over its FULL capped index space.   !
+   ! Mirrors fullx exactly; the fragment basis must already be          !
+   ! installed, so quick_basis, itype, aexp, dcoeff, ncontract and xyz  !
+   ! all describe the sub-molecule and nbasis is ndcbas(itt).           !
+   !--------------------------------------------------------------------!
+   subroutine dnc_frag_overlap(sfrag, n, ierr)
+      use quick_basis_module, only: quick_basis, nbasis, itype, aexp, dcoeff, ncontract
+      use quick_molspec_module, only: xyz
+      use quick_overlap_module, only: overlap, gpt
+      implicit none
+      integer, intent(in) :: n
+      double precision, intent(out) :: sfrag(n,n)
+      integer, intent(inout) :: ierr
+
+      integer :: ibas, jbas, icon, jcon, i, j, k, ii, jj, kk, g_count
+      double precision :: sji, a, b
+      double precision :: ax, ay, az, bx, by, bz, px, py, pz
+      double precision :: g_table(200)
+
+      if (n .ne. nbasis) then
+         ierr = 59
+         return
+      endif
+
+      sfrag = 0.0d0
+
+      do ibas = 1, nbasis
+         ii = itype(1,ibas)
+         jj = itype(2,ibas)
+         kk = itype(3,ibas)
+         bx = xyz(1,quick_basis%ncenter(ibas))
+         by = xyz(2,quick_basis%ncenter(ibas))
+         bz = xyz(3,quick_basis%ncenter(ibas))
+
+         do jbas = ibas, nbasis
+            i = itype(1,jbas)
+            j = itype(2,jbas)
+            k = itype(3,jbas)
+            g_count = i+ii+j+jj+k+kk
+            ax = xyz(1,quick_basis%ncenter(jbas))
+            ay = xyz(2,quick_basis%ncenter(jbas))
+            az = xyz(3,quick_basis%ncenter(jbas))
+
+            sji = 0.0d0
+            do icon = 1, ncontract(ibas)
+               b = aexp(icon,ibas)
+               do jcon = 1, ncontract(jbas)
+                  a = aexp(jcon,jbas)
+                  call gpt(a,b,ax,ay,az,bx,by,bz,px,py,pz,g_count,g_table)
+                  sji = sji + dcoeff(jcon,jbas)*dcoeff(icon,ibas) &
+                            * overlap(a,b, i,j,k,ii,jj,kk, &
+                                      ax,ay,az,bx,by,bz,px,py,pz,g_table)
+               enddo
+            enddo
+            sfrag(jbas,ibas) = sji
+            sfrag(ibas,jbas) = sji
+         enddo
+      enddo
+
+   end subroutine dnc_frag_overlap
+
+
+   !--------------------------------------------------------------------!
+   ! THE GATE for step 3. Must run after DivideS, so that SMatrixDCSub  !
+   ! holds the uncapped per-fragment overlap taken from the global S.   !
+   !                                                                    !
+   ! Three things are measured per fragment:                            !
+   !                                                                    !
+   !  1. Does the real block of the capped overlap reproduce the        !
+   !     uncapped one? SMatrixDCSub came from the GLOBAL overlap matrix !
+   !     through divideS's Kstart walk; the capped block is computed    !
+   !     from the fragment's own basis. Agreement is the INTEGRAL-level !
+   !     exactness statement, strictly stronger than step 2c's          !
+   !     parameter-level one, and it also proves the fragment basis     !
+   !     ordering matches DnC's local index convention.                 !
+   !  2. The smallest eigenvalue of the capped overlap, against the     !
+   !     smallest of the uncapped one. This is the go/no-go: divideX    !
+   !     raises eigenvalues to the power -1/2 with no screening.        !
+   !  3. The largest overlap between a cap function and a real one,     !
+   !     which says how far a cap intrudes on the space it is meant to  !
+   !     terminate.                                                     !
+   !--------------------------------------------------------------------!
+   subroutine dnc_check_frag_overlap(io, ierr)
+      use quick_divcon_module, only: np, nbasisdc, SMatrixDCSub
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: itt, i, j, n, nr, ialloc, nworst, nworst_un
+      double precision, allocatable :: sfrag(:,:), work(:,:), evec(:,:), eval(:)
+      double precision :: dev, devmax, capmax
+      double precision :: emin, emin_un, emin_all, emin_un_all
+
+      if (.not.allocated(ndcbas) .or. .not.allocated(dnc_sub_nat)) then
+         ierr = 59
+         return
+      endif
+
+      devmax = 0.0d0
+      capmax = 0.0d0
+      emin_all = huge(1.0d0)
+      emin_un_all = huge(1.0d0)
+      nworst = 0
+      nworst_un = 0
+
+      do itt = 1, np
+
+         n = ndcbas(itt)
+         nr = nbasisdc(itt)
+
+         allocate(sfrag(n,n), work(n,n), evec(n,n), eval(n), stat=ialloc)
+         if (ialloc /= 0) then
+            ierr = 34
+            return
+         endif
+
+         call dnc_frag_basis_enter(itt, io, ierr)
+         if (ierr /= 0) return
+         call dnc_frag_overlap(sfrag, n, ierr)
+         if (ierr /= 0) return
+         call dnc_frag_basis_exit(ierr)
+         if (ierr /= 0) return
+
+         ! 1. real block against the uncapped per-fragment overlap
+         do i = 1, nr
+            do j = 1, nr
+               dev = abs(sfrag(i,j) - SMatrixDCSub(itt,i,j))
+               devmax = max(devmax, dev)
+            enddo
+         enddo
+
+         ! 3. how far the caps reach into the real block
+         do i = nr+1, n
+            do j = 1, nr
+               capmax = max(capmax, abs(sfrag(i,j)))
+            enddo
+         enddo
+
+         ! 2. smallest eigenvalue, capped and uncapped
+         work(1:n,1:n) = sfrag(1:n,1:n)
+         call MAT_DIAG(work, n, n, eval, evec)
+         emin = minval(eval(1:n))
+         if (emin .lt. emin_all) then
+            emin_all = emin
+            nworst = itt
+         endif
+
+         work(1:nr,1:nr) = sfrag(1:nr,1:nr)
+         call MAT_DIAG(work(1:nr,1:nr), nr, nr, eval(1:nr), evec(1:nr,1:nr))
+         emin_un = minval(eval(1:nr))
+         if (emin_un .lt. emin_un_all) then
+            emin_un_all = emin_un
+            nworst_un = itt
+         endif
+
+         deallocate(sfrag, work, evec, eval)
+      enddo
+
+      write(io,'(a)')
+      write(io,'(" ======= DnC CAPPED FRAGMENT OVERLAP (step 3) =======")')
+      write(io,'("  real block vs uncapped S, max deviation = ",es12.4)') devmax
+      write(io,'("  largest cap-to-real overlap element     = ",f12.6)') capmax
+      write(io,'("  smallest eigenvalue, uncapped           = ",es12.4, &
+         &"  (fragment ",i0,")")') emin_un_all, nworst_un
+      write(io,'("  smallest eigenvalue, capped             = ",es12.4, &
+         &"  (fragment ",i0,")")') emin_all, nworst
+
+      if (devmax .gt. 1.0d-12) then
+         write(io,'("  FAILED: the capped overlap does not reproduce the uncapped one on")')
+         write(io,'("  the real atoms. Both describe the same functions at the same")')
+         write(io,'("  centres, so they must agree to roundoff. Either the fragment basis")')
+         write(io,'("  or its index ordering disagrees with DnC''s local convention.")')
+         write(io,'(" ====================================================")')
+         ierr = 59
+         return
+      endif
+
+      if (emin_all .le. 0.0d0) then
+         write(io,'("  FAILED: the capped overlap matrix is not positive definite.")')
+         write(io,'("  divideX forms Sminhalf as eigenvalue**(-0.5) with no screening, so")')
+         write(io,'("  this would give NaN and a plausible, wrong answer rather than an")')
+         write(io,'("  error. Capping cannot proceed on this partition.")')
+         write(io,'(" ====================================================")')
+         ierr = 59
+         return
+      endif
+
+      if (emin_all .lt. 1.0d-4) then
+         write(io,'("  WARNING: the smallest capped eigenvalue is below 1e-4, the")')
+         write(io,'("  threshold at which the GLOBAL path refuses a basis as near")')
+         write(io,'("  linearly dependent (ierr = 46). The per-fragment path has no such")')
+         write(io,'("  guard, so X_k will be formed anyway and will be large. Treat any")')
+         write(io,'("  energy from this partition as suspect.")')
+      else
+         write(io,'("  Every capped fragment overlap is well conditioned, and the real")')
+         write(io,'("  block reproduces the uncapped overlap to roundoff.")')
+      endif
+      write(io,'(" ====================================================")')
+      write(io,'(a)')
+
+   end subroutine dnc_check_frag_overlap
 
 
    subroutine mm_embed_set_frag(itt, ierr)

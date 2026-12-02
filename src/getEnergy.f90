@@ -20,7 +20,8 @@ subroutine getEnergy(isGuess, ierr)
    use quick_scf_module, only: scf
    use quick_uscf_module, only: uscf
    use quick_overlap_module, only: fullx
-   use quick_dftd3_module, only: calculateDFTD3 
+   use quick_mm_embed_module, only: dnc_check_frag_overlap
+   use quick_dftd3_module, only: calculateDFTD3
    use quick_exception_module, only: RaiseException
 
 #ifdef CEW
@@ -169,6 +170,18 @@ subroutine getEnergy(isGuess, ierr)
 
          call DivideS
          call DivideX
+
+         ! DNCCAP step 3: check each capped fragment's overlap matrix. Placed
+         ! here, not in inidivcon, because it compares against SMatrixDCSub,
+         ! which DivideS has only just filled from the global overlap matrix.
+         ! The check that matters most is conditioning: DivideX above forms
+         ! Sminhalf as eigenvalue**(-0.5) with no screening, so a near-singular
+         ! capped fragment would yield a huge or NaN X_k rather than an error.
+         if (quick_method%dnccap) then
+            call dnc_check_frag_overlap(iOutFile, ierr)
+            if (ierr /= 0) return
+         endif
+
          call PDCDivided
          if (quick_method%UNRST) then
             call PBDCDivided
