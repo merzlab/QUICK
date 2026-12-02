@@ -56,6 +56,7 @@ module quick_mm_embed_module
    public :: mm_active_frag, mm_shell_in_frag, mm_embed_set_frag, mm_embed_clear_frag
    public :: mm_e1_corr
    public :: mm_embed_build_bonds, mm_embed_qm_mask, mm_qm_mask
+   public :: mm_embed_annihilate
    public :: mm_bond_count, mm_bond_at
    public :: mm_embed_build_pairmap, mm_pair_set_charges, mm_pair_restore_charges
    public :: mm_pair_common_frag, mm_quartet_shares_frag, mm_pair_active
@@ -909,6 +910,149 @@ contains
       enddo
 
    end subroutine mm_embed_qm_mask
+
+   !--------------------------------------------------------------------!
+   ! Charge annihilation at the cut -- the MMANNIH diagnostic.          !
+   !                                                                    !
+   ! An MM monopole sitting ~1.5 A from the fragment's edge orbital is  !
+   ! inside the charge-penetration region, where a point charge is not  !
+   ! a fair description of anything and where it over-polarises the     !
+   ! orbital it is nearest to. Standard QM/MM boundary practice deletes !
+   ! that charge, optionally redistributing it outward so the total is  !
+   ! conserved. mmannih= sets how many covalent shells out from the QM  !
+   ! region are deleted (the Z1/Z2/Z3 family); MMREDIST turns the pure  !
+   ! deletion into the RC (redistributed charge) scheme.                !
+   !                                                                    !
+   ! This is a DIAGNOSTIC, not a proposed method. It decides where the  !
+   ! remaining MMSUBSYS error comes from:                               !
+   !                                                                    !
+   !   error moves appreciably -> the near-field monopole is a real     !
+   !       part of the defect, and better electrostatics is worth doing !
+   !   error barely moves      -> the defect is missing DENSITY across  !
+   !       the cut, and only real basis functions there can touch it,   !
+   !       i.e. MFCC-style capping                                      !
+   !                                                                    !
+   ! It is cheap precisely because it changes nothing structural: the   !
+   ! MM field reaches the Hamiltonian in one place, the per-fragment    !
+   ! charge swap in mm_embed_hcore.f90, so no basis function, index     !
+   ! space or density-assembly rule is touched. See                     !
+   ! DnC_MM_Coulomb/AI_Checkpoint/06_CAPPING_OPTION.md.                 !
+   !                                                                    !
+   ! Expects mm_qm_mask to hold fragment itt's QM region already, as    !
+   ! mm_embed_qm_mask leaves it. qmm comes in holding this fragment's   !
+   ! MM charges and goes out modified in place.                         !
+   !--------------------------------------------------------------------!
+   subroutine mm_embed_annihilate(itt, qmm, nkill, qmoved, ierr)
+      use quick_molspec_module, only: natom
+      use quick_method_module, only: quick_method
+      use quick_divcon_module, only: np
+      implicit none
+      integer, intent(in) :: itt
+      double precision, intent(inout) :: qmm(:)
+      integer, intent(out) :: nkill
+      double precision, intent(out) :: qmoved
+      integer, intent(inout) :: ierr
+
+      integer, allocatable :: shell(:)
+      integer :: i, j, k, ish, nnb, nsurv, ialloc
+      double precision :: qdead, qshare, leftover
+
+      nkill = 0
+      qmoved = 0.0d0
+      if (quick_method%mmannih .le. 0) return
+
+      if (itt .lt. 1 .or. itt .gt. np) then
+         ierr = 58
+         return
+      endif
+      if (.not.allocated(mm_bond_count) .or. .not.allocated(mm_bond_at) .or. &
+          .not.allocated(mm_qm_mask)) then
+         ierr = 58
+         return
+      endif
+
+      allocate(shell(natom), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+
+      !-----------------------------------------------------------------
+      ! shell(i): how many covalent bonds separate atom i from this
+      ! fragment's QM region, counted outward from the cut. 0 is QM
+      ! itself, -1 is further out than mmannih shells and so untouched.
+      ! One shell per pass: the test reads shell == ish-1, and this pass
+      ! only ever writes ish, so an atom marked here cannot seed another
+      ! atom until the next pass.
+      !-----------------------------------------------------------------
+      shell = -1
+      do i = 1, natom
+         if (mm_qm_mask(i)) shell(i) = 0
+      enddo
+
+      do ish = 1, quick_method%mmannih
+         do i = 1, natom
+            if (shell(i) .ne. -1) cycle
+            do k = 1, mm_bond_count(i)
+               j = mm_bond_at(i,k)
+               if (shell(j) .eq. ish-1) then
+                  shell(i) = ish
+                  exit
+               endif
+            enddo
+         enddo
+      enddo
+
+      !-----------------------------------------------------------------
+      ! Delete, and optionally push the deleted charge onto surviving MM
+      ! neighbours. Only shell == -1 atoms ever receive charge, and they
+      ! are never deleted, so no atom is read after being written.
+      !-----------------------------------------------------------------
+      qdead = 0.0d0
+      leftover = 0.0d0
+      do i = 1, natom
+         if (shell(i) .lt. 1) cycle
+         qdead = qdead + qmm(i)
+         nkill = nkill + 1
+         if (quick_method%mmredist) then
+            nnb = 0
+            do k = 1, mm_bond_count(i)
+               if (shell(mm_bond_at(i,k)) .eq. -1) nnb = nnb + 1
+            enddo
+            if (nnb .gt. 0) then
+               qshare = qmm(i) / dble(nnb)
+               do k = 1, mm_bond_count(i)
+                  j = mm_bond_at(i,k)
+                  if (shell(j) .eq. -1) qmm(j) = qmm(j) + qshare
+               enddo
+            else
+               ! Buried deletion with no surviving neighbour: hand it to
+               ! the global sweep rather than silently dropping it.
+               leftover = leftover + qmm(i)
+            endif
+         endif
+         qmm(i) = 0.0d0
+      enddo
+      qmoved = qdead
+
+      ! Whatever could not be placed locally is spread over every
+      ! surviving MM atom, so MMREDIST conserves the total exactly.
+      if (quick_method%mmredist .and. abs(leftover) .gt. 0.0d0) then
+         nsurv = 0
+         do i = 1, natom
+            if (shell(i) .eq. -1) nsurv = nsurv + 1
+         enddo
+         if (nsurv .gt. 0) then
+            qshare = leftover / dble(nsurv)
+            do i = 1, natom
+               if (shell(i) .eq. -1) qmm(i) = qmm(i) + qshare
+            enddo
+         endif
+      endif
+
+      deallocate(shell)
+
+   end subroutine mm_embed_annihilate
 
 
    subroutine mm_embed_set_frag(itt, ierr)

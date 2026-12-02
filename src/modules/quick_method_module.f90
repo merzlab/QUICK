@@ -140,6 +140,19 @@ module quick_method_module
         ! MMEMBED switches it on because the method needs it; see
         ! AI_Checkpoint/04_OPEN_BUG.md.
         logical :: bondcomplete = .false.
+        ! MMANNIH diagnostic: delete the MM charge on atoms within this many
+        ! covalent shells of a fragment's QM region (the Z1/Z2/Z3 family).
+        ! 0 is off. A near-field monopole inside the charge-penetration region
+        ! over-polarises the orbital it sits next to; deleting it measures how
+        ! much of the residual MMSUBSYS error is electrostatic in origin, and
+        ! so whether MFCC-style capping is the repair worth funding.
+        ! See AI_Checkpoint/06_CAPPING_OPTION.md.
+        integer :: mmannih = 0
+        ! Redistribute the annihilated charge onto surviving MM neighbours
+        ! instead of simply deleting it, conserving the total MM charge: the
+        ! RC scheme rather than Z1/Z2/Z3. Measuring both separates "the
+        ! monopole was too close" from "the total field was wrong".
+        logical :: mmredist = .false.
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
@@ -329,6 +342,8 @@ module quick_method_module
             call MPI_BCAST(self%mmembed,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmscope,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmcutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmannih,1,mpi_integer,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmredist,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmnotrunc,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%bondcomplete,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
@@ -516,6 +531,18 @@ module quick_method_module
                     write(io,'("      QM/MM BOUNDARY = DISTANCE, R =",f8.2," A (overrides the scope above) ")') self%mmcutoff
                 else
                     write(io,'("      MM CHARGE CUTOFF = NONE (all atoms outside the QM region) ")')
+                endif
+                ! The annihilation diagnostic changes the embedding field, so
+                ! it is stated whenever it is active -- an output file must say
+                ! which field produced its number.
+                if (self%mmannih .gt. 0) then
+                    if (self%mmredist) then
+                        write(io,'("      BOUNDARY CHARGES = ANNIHILATED TO",i2," COVALENT SHELL(S), REDISTRIBUTED (RC) ")') self%mmannih
+                    else
+                        write(io,'("      BOUNDARY CHARGES = ANNIHILATED TO",i2," COVALENT SHELL(S), DELETED (Z",i1,") ")') &
+                              self%mmannih, self%mmannih
+                    endif
+                    write(io,'("      THIS IS A DIAGNOSTIC: see AI_Checkpoint/06_CAPPING_OPTION.md ")')
                 endif
                 write(io,'("      DELTA DENSITY ACCELERATION = DISABLED (required by MMEMBED) ")')
                 if (self%mmnotrunc) then
@@ -760,6 +787,20 @@ module quick_method_module
             if (index(keywd,'MMCUTOFF') /= 0) then
                 call read(keywd,'MMCUTOFF', self%mmcutoff)
             endif
+
+            ! MMANNIH diagnostic: mmannih=N deletes N covalent shells of MM
+            ! charge outward from the QM region, MMREDIST redistributes the
+            ! deleted charge instead of dropping it.
+            !
+            ! Guarded on index(), not found_keyword, for the same reason
+            ! MMCUTOFF is: found_keyword matches a bare token and never fires
+            ! on 'MMANNIH=1', while read_integer_keyword defaults to
+            ! required=.true. and aborts the run if asked for a keyword that
+            ! is not there. The guard and the read have to agree.
+            if (index(keywd,'MMANNIH') /= 0) then
+                call read(keywd,'MMANNIH', self%mmannih)
+            endif
+            if (found_keyword(keyWD,'MMREDIST')) self%mmredist=.true.
 
             if (found_keyword(keyWD,'MMNOTRUNC')) self%mmnotrunc=.true.
             if (found_keyword(keyWD,'BONDCOMPLETE')) self%bondcomplete=.true.
@@ -1259,6 +1300,8 @@ module quick_method_module
             self%mmembed = .false.     ! MM-embedded Coulomb DnC variant (MMEMBED)
             self%mmscope = 1           ! MMSUBSYS (option A) unless MMPAIR is given
             self%mmcutoff = 0.0d0      ! no distance cutoff on the MM charges
+            self%mmannih = 0           ! no charge annihilation at the cut
+            self%mmredist = .false.    ! delete rather than redistribute
             self%mmnotrunc = .false.   ! restrict the 2e term to each fragment
             self%bondcomplete = .false.! extend subsystems by one covalent shell
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
@@ -1420,6 +1463,27 @@ module quick_method_module
                 ! remains a sound partition option on its own -- plain DnC with
                 ! it stays within ~1e-5 of full QM -- so it is kept and left to
                 ! the user, not forced on this method.
+            endif
+
+            ! MMANNIH is a diagnostic on the MMSUBSYS embedding field. It needs
+            ! MMEMBED to mean anything, the covalent bond lists to work at all,
+            ! and it deliberately breaks the q=Z exactness gate, because zeroing
+            ! a boundary charge is exactly a departure from q=Z.
+            if (self%mmannih .gt. 0 .and. .not.self%mmembed) then
+                call PrtWrn(io,"MMANNIH ONLY APPLIES UNDER MMEMBED AND IS IGNORED WITHOUT IT")
+                self%mmannih = 0
+                self%mmredist = .false.
+            endif
+            if (self%mmannih .gt. 3) then
+                call PrtWrn(io,"MMANNIH ABOVE 3 COVALENT SHELLS IS NOT A RECOGNISED SCHEME, CLAMPED TO 3")
+                self%mmannih = 3
+            endif
+            if (self%mmannih .gt. 0 .and. self%mmnotrunc) then
+                call PrtWrn(io,"MMANNIH CHANGES THE CHARGES, SO THE MMNOTRUNC q=Z EXACTNESS GATE WILL NOT HOLD")
+            endif
+            if (self%mmredist .and. self%mmannih .le. 0) then
+                call PrtWrn(io,"MMREDIST HAS NOTHING TO REDISTRIBUTE WITHOUT MMANNIH AND IS IGNORED")
+                self%mmredist = .false.
             endif
 
             ! MMPAIR and MMCUTOFF: both pair-boundary variants were implemented,

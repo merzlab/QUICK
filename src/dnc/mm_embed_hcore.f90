@@ -63,19 +63,23 @@ subroutine mm_embed_hcore_delta(io, ierr)
    use quick_method_module, only: quick_method
    use quick_oei_module, only: attrashell
    use quick_mm_embed_module, only: mm_atom_chg, mm_embed_ready, &
-                                    mm_embed_qm_mask, mm_qm_mask
+                                    mm_embed_qm_mask, mm_qm_mask, &
+                                    mm_embed_annihilate
    use quick_timer_module, only: timer_begin, timer_end
    implicit none
 
    integer, intent(in) :: io
    integer, intent(inout) :: ierr
 
-   double precision, allocatable :: osave(:,:), chgsave(:), href(:,:)
+   double precision, allocatable :: osave(:,:), chgsave(:), href(:,:), qfrag(:)
    logical, allocatable :: inqm(:)
    integer :: itt, i, j, iish, jjsh, nexact
    double precision :: dmax, dfrob, dmax_all, dfrob_max, qdiff_max
    integer :: itt_worst
    double precision :: t0, t1
+   ! MMANNIH diagnostic tallies, reported once at the end.
+   integer :: nkill, nkill_min, nkill_max, nkill_tot
+   double precision :: qmoved, qmoved_absmax
 
    if (.not.quick_method%mmembed) return
 
@@ -86,7 +90,7 @@ subroutine mm_embed_hcore_delta(io, ierr)
    endif
 
    allocate(osave(nbasis,nbasis), chgsave(natom), href(nbasis,nbasis), &
-            inqm(natom), stat=i)
+            inqm(natom), qfrag(natom), stat=i)
    if (i /= 0) then
       ierr = 34
       return
@@ -117,6 +121,11 @@ subroutine mm_embed_hcore_delta(io, ierr)
    itt_worst = 0
    nexact = 0
 
+   nkill_tot = 0
+   nkill_min = huge(1)
+   nkill_max = 0
+   qmoved_absmax = 0.0d0
+
    qdiff_max = 0.0d0
    do i = 1, natom
       qdiff_max = max(qdiff_max, abs(mm_atom_chg(i) - chgsave(i)))
@@ -132,14 +141,32 @@ subroutine mm_embed_hcore_delta(io, ierr)
       if (ierr /= 0) then
          quick_molspec%chg(1:natom) = chgsave
          quick_qm_struct%o = osave
-         deallocate(osave, chgsave, href, inqm)
+         deallocate(osave, chgsave, href, inqm, qfrag)
          return
       endif
+      ! MMANNIH diagnostic: delete the boundary charges before they are
+      ! applied. Works on a copy, so mm_atom_chg stays the file's values and
+      ! every fragment starts from the same table.
+      qfrag(1:natom) = mm_atom_chg(1:natom)
+      if (quick_method%mmannih .gt. 0) then
+         call mm_embed_annihilate(itt, qfrag, nkill, qmoved, ierr)
+         if (ierr /= 0) then
+            quick_molspec%chg(1:natom) = chgsave
+            quick_qm_struct%o = osave
+            deallocate(osave, chgsave, href, inqm, qfrag)
+            return
+         endif
+         nkill_tot = nkill_tot + nkill
+         nkill_min = min(nkill_min, nkill)
+         nkill_max = max(nkill_max, nkill)
+         qmoved_absmax = max(qmoved_absmax, abs(qmoved))
+      endif
+
       do i = 1, natom
          if (mm_qm_mask(i)) then
             quick_molspec%chg(i) = chgsave(i)
          else
-            quick_molspec%chg(i) = mm_atom_chg(i)
+            quick_molspec%chg(i) = qfrag(i)
          endif
       enddo
 
@@ -201,6 +228,23 @@ subroutine mm_embed_hcore_delta(io, ierr)
    write(io,'("  cost of this measurement          = ",f10.2," s (",i0, &
       &" full attraction passes)")') t1-t0, np+1
    write(io,'("  per-fragment dH_k stored in OneDCSub")')
+   if (quick_method%mmannih .gt. 0) then
+      if (quick_method%mmredist) then
+         write(io,'("  MMANNIH = ",i0," shell(s), REDISTRIBUTED (RC, total charge conserved)")') &
+            quick_method%mmannih
+      else
+         write(io,'("  MMANNIH = ",i0," shell(s), DELETED (Z",i0,", total charge NOT conserved)")') &
+            quick_method%mmannih, quick_method%mmannih
+      endif
+      write(io,'("  boundary charges zeroed per fragment = ",i0," to ",i0,", mean ",f8.2)') &
+         nkill_min, nkill_max, dble(nkill_tot)/dble(max(np,1))
+      write(io,'("  max |charge removed| in one fragment = ",f16.8)') qmoved_absmax
+      if (nkill_max .le. 0) then
+         write(io,'("  WARNING: MMANNIH removed nothing. Either no covalent bond crosses a")')
+         write(io,'("  subsystem boundary, or the bond lists are empty. The diagnostic is")')
+         write(io,'("  blind in that state -- check the bond count in the partition report.")')
+      endif
+   endif
    if (qdiff_max .le. 0.0d0) then
       if (dmax_all .le. 0.0d0) then
          write(io,'("  GATE PASSED: MM charges equal the nuclear charges and every dH_k is")')
@@ -219,7 +263,7 @@ subroutine mm_embed_hcore_delta(io, ierr)
    write(io,'(" ================================================================")')
    write(io,'(a)')
 
-   deallocate(osave, chgsave, href, inqm)
+   deallocate(osave, chgsave, href, inqm, qfrag)
 
 end subroutine mm_embed_hcore_delta
 

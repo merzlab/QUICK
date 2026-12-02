@@ -238,6 +238,12 @@ contains
               &charge flip rests on MM charges being the baseline, so the run would have used bare &
               &nuclei and been wrong by hundreds of Hartree. Refused rather than reported.'
 
+    case(58)
+      msg='The MMANNIH boundary-charge diagnostic could not run: the covalent bond lists or the &
+              &per-fragment QM mask were not allocated, or the fragment index was out of range. &
+              &The bond lists are built in inidivcon for BONDCOMPLETE or MMANNIH; if neither is &
+              &set they do not exist, which is a programming error rather than an input error.'
+
     case default
       msg='Unknown error.'
 

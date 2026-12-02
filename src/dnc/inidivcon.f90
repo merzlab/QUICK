@@ -844,7 +844,12 @@ subroutine inidivcon(natomsaved)
      ! divide and conquer can also request -- that is what allows a
      ! like-for-like reference with the same partition.
      !-----------------------------------------------------------------!
-     if (quick_method%bondcomplete) then
+     ! The bond lists themselves are needed by two independent features, so
+     ! they are built for either: BONDCOMPLETE grows the subsystems with them,
+     ! and the MMANNIH diagnostic walks them outward from the QM region to find
+     ! the boundary charges to delete. Built once, here, because mm_embed_free
+     ! deliberately does not release them.
+     if (quick_method%bondcomplete .or. quick_method%mmannih .gt. 0) then
         ! mm_embed_build_bonds takes ierr as intent(inout) and writes it only
         ! on failure, so it must start at zero.
         mmierr = 0
@@ -853,7 +858,9 @@ subroutine inidivcon(natomsaved)
            call PrtErr(iOutFile,'Could not build the MM embedding covalent bond lists.')
            call quick_exit(iOutFile,1)
         endif
+     endif
 
+     if (quick_method%bondcomplete) then
         allocate(mmgrow(natomt))
         mmnadd = 0
         do i=1,np
