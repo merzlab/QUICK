@@ -739,7 +739,7 @@ module quick_method_module
             use quick_exception_module, only: RaiseException
             use quick_mpi_module, only: master
             use quick_files_module, only : write_molden
-            use quick_input_parser_module, only: found_keyword
+            use quick_input_parser_module, only: found_keyword, index_keyword
 
             implicit none
 
@@ -1140,13 +1140,16 @@ module quick_method_module
             endif
 
             ! Custom buffer cutoff for DIVCON
-            if (index(keywd,'DNCRB') /= 0) then
+            ! Token-aware guard: a plain index() also fires inside DNCRB2.
+            if (index_keyword(keywd,'DNCRB') /= 0) then
                 call read(keywd,'DNCRB', self%DNCRB)
                 self%isDefaultDNCRB = .false.
             endif
 
-            ! Custom buffer cutoff for DIVCON
-            if (index(keywd,'DNCRB2') /= 0) then
+            ! Outer (secondary) buffer radius for DIVCON. Atoms between DNCRB
+            ! and DNCRB2 join each subsystem's SCF but not the density
+            ! assembly, the Fermi level or the energy.
+            if (index_keyword(keywd,'DNCRB2') /= 0) then
                 call read(keywd,'DNCRB2', self%DNCRB2)
                 self%isDefaultDNCRB2 = .false.
             endif

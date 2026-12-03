@@ -74,13 +74,20 @@ subroutine inidivcon(natomsaved)
   ! original implicit types.
   double precision :: dis, rmin
   integer :: i, icc, ii, iiii, io, itemp, itt, j, j2, jblockatom, jj, jnum, &
-             jtemp, jtt, jtt2, k1, k2, kk, m1, m2, m10, m20, nntemp, iblockatom
+             jtemp, jtt, jtt2, k1, k2, kk, nntemp, iblockatom
 
   integer :: mmierr                           ! MMEMBED charge-file/partition status
   integer :: mmnadd, mmbefore                 ! MMEMBED bond-completion bookkeeping
   logical, allocatable :: mmgrow(:)           ! MMEMBED subsystem membership scratch
 
   double precision rbuffer1,rbuffer2
+  ! Dual buffer (DNCRB2 > DNCRB): dcbuffer1 is the inner buffer, the only one
+  ! paired with the core in the density, Fermi level and energy; dcbuffer2 is
+  ! the outer shell, which joins the subsystem SCF and nothing else.
+  logical :: dualbuf
+  integer :: nouter
+  integer, allocatable :: dcrole(:)           ! 1 core, 2 inner buffer, 0 otherwise
+  logical, allocatable :: ininner(:)          ! inner-subsystem membership scratch
 
   character*6,allocatable:: sn(:)             ! series no.
   double precision,allocatable::coord(:,:)    ! cooridnates
@@ -255,6 +262,15 @@ subroutine inidivcon(natomsaved)
 
      if(quick_method%ifragbasis.lt.4) then
      write(iOutfile,'("RBuffer=",f7.2," A")') rbuffer1
+     endif
+
+     dualbuf = (quick_method%ifragbasis.lt.4) .and. (rbuffer2.gt.0.0d0)
+     if (dualbuf) then
+        if (rbuffer2.le.rbuffer1) then
+           call PrtErr(iOutFile,'DNCRB2 is the outer buffer radius and must be larger than DNCRB.')
+           call quick_exit(iOutFile,1)
+        endif
+        write(iOutfile,'("RBuffer2=",f7.2," A  (dual buffer: SCF to RBuffer2, density/Fermi/energy from RBuffer)")') rbuffer2
      endif
 
      !-------------------MPI/MASTER---------------------------------------
@@ -739,6 +755,17 @@ subroutine inidivcon(natomsaved)
            enddo
         enddo
 
+        ! Park each survivor's inner subsystem (core + inner buffer, the
+        ! first dcsubn1 entries before sorting) in dcbuffer2, which is
+        ! rebuilt below anyway. The sort that follows loses the split.
+        do i=1,nsurv
+           dcbuffer2n(i)=dcsubn1(isurv(i))
+           dcbuffer2(i,1:dcbuffer2n(i))=dcsub(isurv(i),1:dcsubn1(isurv(i)))
+        enddo
+        do i=1,nsurv
+           dcsubn1(i)=dcbuffer2n(i)
+        enddo
+
         ! we finish dccore, now we will work on dcsub
         do i=1,nsurv
            temp1d(i)=dcsubn(isurv(i))
@@ -812,15 +839,30 @@ subroutine inidivcon(natomsaved)
            write(iOutfile,'(a)')
            call flush(iOutfile)
         endif
+        ! Split each buffer into inner (in the parked inner subsystem) and
+        ! outer. Without DNCRB2 the inner subsystem is the whole subsystem, so
+        ! dcbuffer2 comes out empty and dcbuffer1 is dcsub minus the core.
+        allocate(ininner(natomt))
+        ininner = .false.
         do i=1,np
-           dcbuffer1n(i)=dcsubn(i)-dccoren(i) ! nbuffer=nsub-ndccore
-           tempinteger=0
+           do j=1,dcbuffer2n(i)
+              ininner(dcbuffer2(i,j)) = .true.
+           enddo
+           dcbuffer1n(i)=0
+           dcbuffer2n(i)=0
            do j=1,dcsubn(i)
               if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle ! that atom belongs to core, so cycle
-              tempinteger=tempinteger+1
-              dcbuffer1(i,tempinteger)=dcsub(i,j)
+              if (ininner(dcsub(i,j))) then
+                 dcbuffer1n(i)=dcbuffer1n(i)+1
+                 dcbuffer1(i,dcbuffer1n(i))=dcsub(i,j)
+              else
+                 dcbuffer2n(i)=dcbuffer2n(i)+1
+                 dcbuffer2(i,dcbuffer2n(i))=dcsub(i,j)
+              endif
            enddo
+           ininner = .false.
         enddo
+        deallocate(ininner)
 
      endif divcon_elimination
 
@@ -897,7 +939,19 @@ subroutine inidivcon(natomsaved)
            do j=1,dcsubn(i)
               dcsub(i,j) = temp1d(j)
            enddo
-           ! buffer1 is dcsub minus the core, so it has to be rebuilt.
+           ! buffer1 is dcsub minus the core, so it has to be rebuilt. With a
+           ! dual buffer the added atoms lie beyond the outer shell, so the
+           ! inner buffer is unchanged and only the outer one is rebuilt.
+           if (dualbuf) then
+              dcbuffer2n(i) = 0
+              do j=1,dcsubn(i)
+                 if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle
+                 if(Any(dcbuffer1(i,1:dcbuffer1n(i)).eq.dcsub(i,j))) cycle
+                 dcbuffer2n(i) = dcbuffer2n(i) + 1
+                 dcbuffer2(i,dcbuffer2n(i)) = dcsub(i,j)
+              enddo
+              cycle
+           endif
            dcbuffer1n(i) = dcsubn(i) - dccoren(i)
            tempinteger = 0
            do j=1,dcsubn(i)
@@ -1142,20 +1196,29 @@ subroutine inidivcon(natomsaved)
         enddo
      enddo
 
+     ! dclogic(itt,a,b)=1 excludes the pair from the density and the energy.
+     ! A pair is kept only if one atom is core and the other is core or inner
+     ! buffer -- exactly the pairs dcoverlap counts. Without DNCRB2 dcsub is
+     ! core + buffer1, so this reduces to excluding buffer1-buffer1 pairs.
+     allocate(dcrole(natomt))
+     dcrole = 0
      do itt=1,np
+        do j=1,dcbuffer1n(itt)
+           dcrole(dcbuffer1(itt,j)) = 2
+        enddo
+        do j=1,dccoren(itt)
+           dcrole(dccore(itt,j)) = 1
+        enddo
         do jtt=1,dcsubn(itt)
            Iblockatom=dcsub(itt,jtt)
            do jtt2=1,dcsubn(itt)
               Jblockatom=dcsub(itt,jtt2)
-              do m1=1,dcbuffer1n(itt)
-                 m10=dcbuffer1(itt,m1)
-                 do m2=1,dcbuffer1n(itt)
-                    m20=dcbuffer1(itt,m2)
-                    if(Iblockatom.eq.m10.and.Jblockatom.eq.m20)then
-                       dclogic(itt,jtt,jtt2)=1
-                    endif
-                 enddo
-              enddo
+              if ((dcrole(Iblockatom).eq.1 .and. dcrole(Jblockatom).ge.1) .or. &
+                  (dcrole(Jblockatom).eq.1 .and. dcrole(Iblockatom).ge.1)) then
+                 dclogic(itt,jtt,jtt2)=0
+              else
+                 dclogic(itt,jtt,jtt2)=1
+              endif
 
               do itemp=kshells(Iblockatom),kshellf(Iblockatom)
                  do jtemp=kshells(Jblockatom),kshellf(Jblockatom)
@@ -1165,7 +1228,21 @@ subroutine inidivcon(natomsaved)
               enddo
            enddo
         enddo
+        do jtt=1,dcsubn(itt)
+           dcrole(dcsub(itt,jtt)) = 0
+        enddo
      enddo
+     deallocate(dcrole)
+
+     if (dualbuf) then
+        nouter = 0
+        do itt=1,np
+           nouter = nouter + dcbuffer2n(itt)
+        enddo
+        write(iOutfile,'(" DUAL BUFFER: ",i0," outer-shell atoms over ",i0, &
+           &" subsystems (mean ",f7.2,"); they enter the SCF only")') &
+           nouter, np, dble(nouter)/dble(max(np,1))
+     endif
 
      !-------------------MPI/MASTER---------------------------------------
   endif masterwork_inidivcon_setvar
