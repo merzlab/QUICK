@@ -494,8 +494,8 @@ contains
             write (iOutFile,*)
             write (iOutFile,'("============== BASIS INFOS ==============")')
             write (iOutFile,'(" BASIS FUNCTIONS = ",I4)') nbasis
-            write (iOutFile,'(" NSHELL = ",I4, " NPRIM  = ", I4)') nshell,nprim
-            write (iOutFile,'(" JSHELL = ",I4, " JBASIS = " ,I4)') jshell,jbasis
+            write (iOutFile,'(" NSHELL = ",I8, " NPRIM  = ", I8)') nshell,nprim
+            write (iOutFile,'(" JSHELL = ",I8, " JBASIS = " ,I8)') jshell,jbasis
             write (iOutFile,*)
         endif
    end subroutine print_quick_basis

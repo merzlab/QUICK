@@ -178,7 +178,7 @@
 
 #if defined MPIV && !defined CUDA_MPIV && !defined HIP_MPIV
   !  Every nodes will take about jshell/nodes shells integrals such as 1 water,
-  !  which has 
+  !  which has
   !  4 jshell, and 2 nodes will take 2 jshell respectively.
      if(bMPI) then
         do i=1,mpi_jshelln(quick_comm_rank)
@@ -248,7 +248,7 @@
      timer_cumer%T2e=timer_cumer%T2e+timer_end%T2e-timer_begin%T2e
 
   !-----------------------------------------------------------------
-  !  Step 3. If DFT, evaluate the exchange/correlation contribution 
+  !  Step 3. If DFT, evaluate the exchange/correlation contribution
   !          to the operator
   !-----------------------------------------------------------------
 
@@ -261,7 +261,7 @@
   !  Start the timer for exchange correlation calculation
         RECORD_TIME(timer_begin%TEx)
 
-  !  Calculate exchange correlation contribution & add to operator    
+  !  Calculate exchange correlation contribution & add to operator
 !        call get_xc(deltaO)
 
   !  Remember the operator is symmetric
@@ -289,6 +289,9 @@
      call MPI_REDUCE(quick_qm_struct%Exc, Excsum, 1, mpi_double_precision, MPI_SUM, 0, quick_comm, IERROR)
      call MPI_REDUCE(quick_qm_struct%aelec, aelec, 1, mpi_double_precision, MPI_SUM, 0, quick_comm, IERROR)
      call MPI_REDUCE(quick_qm_struct%belec, belec, 1, mpi_double_precision, MPI_SUM, 0, quick_comm, IERROR)
+     !call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%Exc, Excsum, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+     !call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%aelec, aelec, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+     !call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%belec, belec, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
 
      if(master) then
        quick_qm_struct%Exc = Excsum
@@ -297,13 +300,14 @@
      endif
      endif
 
-     call MPI_REDUCE(quick_qm_struct%o, quick_scratch%osum, nbasis*nbasis, mpi_double_precision, MPI_SUM, 0, quick_comm, IERROR)
-     call MPI_REDUCE(quick_qm_struct%Eel, Eelsum, 1, mpi_double_precision, MPI_SUM, 0, quick_comm, IERROR)
-
-     if(master) then
-       quick_qm_struct%o(:,:) = quick_scratch%osum(:,:)
-       quick_qm_struct%Eel    = Eelsum
-     endif
+     !call MPI_REDUCE(quick_qm_struct%o, quick_scratch%osum, nbasis*nbasis, mpi_double_precision, MPI_SUM, 0, quick_comm, IERROR)
+     !call MPI_REDUCE(quick_qm_struct%Eel, Eelsum, 1, mpi_double_precision, MPI_SUM, 0, quick_comm, IERROR)
+     call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%o, nbasis*nbasis, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+     call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%Eel, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+     !if(master) then
+     !  quick_qm_struct%o(:,:) = quick_scratch%osum(:,:)
+     !  quick_qm_struct%Eel    = Eelsum
+     !endif
 
      ! FIX: broadcast the fully-combined operator to every rank. Without
      ! this, only master ever holds the true, complete Fock matrix after
@@ -318,7 +322,7 @@
      ! deltaO restore + fresh per-rank delta build effectively double-counted
      ! each rank's own contribution once reduced, which is the root cause of
      ! the ~2x operator-trace divergence between GPU+MPI DnC and single-GPU.
-     call MPI_BCAST(quick_qm_struct%o, nbasis*nbasis, mpi_double_precision, 0, quick_comm, quick_mpi_error)
+     !call MPI_BCAST(quick_qm_struct%o, nbasis*nbasis, mpi_double_precision, 0, quick_comm, quick_mpi_error)
 
      RECORD_TIME(timer_end%TEred)
      timer_cumer%TEred=timer_cumer%TEred+timer_end%TEred-timer_begin%TEred
