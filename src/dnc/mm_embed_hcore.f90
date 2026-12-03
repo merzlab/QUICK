@@ -62,7 +62,8 @@ subroutine mm_embed_hcore_delta(io, ierr)
    use quick_divcon_module, only: np, dcsub, dcsubn, OneDCSub
    use quick_method_module, only: quick_method
    use quick_oei_module, only: attrashell
-   use quick_mm_embed_module, only: mm_atom_chg, mm_embed_ready
+   use quick_mm_embed_module, only: mm_atom_chg, mm_embed_ready, &
+                                    mm_embed_qm_mask, mm_qm_mask
    use quick_timer_module, only: timer_begin, timer_end
    implicit none
 
@@ -124,12 +125,18 @@ subroutine mm_embed_hcore_delta(io, ierr)
    do itt = 1, np
 
       ! Mark the fragment's QM region, then swap in MM charges outside it.
-      inqm = .false.
-      do j = 1, dcsubn(itt)
-         inqm(dcsub(itt,j)) = .true.
-      enddo
+      ! Nuclear charges inside the bond-completed QM region, MM charges
+      ! outside it -- the same region the integral screen and the MM charge
+      ! list use, via the one routine that defines it.
+      call mm_embed_qm_mask(itt, ierr)
+      if (ierr /= 0) then
+         quick_molspec%chg(1:natom) = chgsave
+         quick_qm_struct%o = osave
+         deallocate(osave, chgsave, href, inqm)
+         return
+      endif
       do i = 1, natom
-         if (inqm(i)) then
+         if (mm_qm_mask(i)) then
             quick_molspec%chg(i) = chgsave(i)
          else
             quick_molspec%chg(i) = mm_atom_chg(i)

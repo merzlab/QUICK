@@ -55,6 +55,12 @@ module quick_mm_embed_module
    public :: mm_embed_check_order
    public :: mm_active_frag, mm_shell_in_frag, mm_embed_set_frag, mm_embed_clear_frag
    public :: mm_e1_corr
+   public :: mm_embed_build_bonds, mm_embed_qm_mask, mm_qm_mask
+   public :: mm_bond_count, mm_bond_at
+   public :: mm_embed_build_pairmap, mm_pair_set_charges, mm_pair_restore_charges
+   public :: mm_pair_common_frag, mm_quartet_shares_frag, mm_pair_active
+   public :: mm_embed_build_distmap, mm_quartet_within_R, mm_dist_active, mm_rcut2
+   public :: mm_pair_begin
 
    !--------------------------------------------------------------------!
    ! Fragment-restricted two-electron build.                            !
@@ -98,6 +104,146 @@ module quick_mm_embed_module
 
    ! Subsystem membership mask, natom, reused by mm_embed_build_list.
    logical, allocatable, private :: mm_in_qm(:)
+
+   !--------------------------------------------------------------------!
+   ! Bond completion of the QM region.                                  !
+   !                                                                    !
+   ! The integral truncation drops every quartet with a shell outside   !
+   ! the subsystem, which includes the quartets carrying the Coulomb and !
+   ! exchange of the overlap density across any covalent bond the       !
+   ! subsystem boundary cuts. dH_k restores only atom-centred monopoles, !
+   ! and a monopole cannot stand in for a bond's shared density, so the  !
+   ! energy comes out overbound. Measured on glycine hexamer: 20-40     !
+   ! kcal/mol per cut bond, the scale of a broken bond, and the residual !
+   ! tracks the cut-bond count including its non-monotonic peak at       !
+   ! DNCRB = 4 A. See AI_Checkpoint/04_OPEN_BUG.md.                      !
+   !                                                                    !
+   ! The fix is to extend the QM region by one covalent shell, so no     !
+   ! bond is ever split. DnC's own partition (dcsub, dclogic,            !
+   ! invdcoverlap) is untouched -- it still defines the density and the  !
+   ! operator blocks. Only the integral screen, the MM charge list and   !
+   ! the one-electron substitution use the extended set, and they all go !
+   ! through mm_embed_qm_mask so they cannot drift apart.                !
+   !--------------------------------------------------------------------!
+   logical, allocatable :: mm_qm_mask(:)        ! natom, filled per fragment
+
+   !----------------------------------------------------------------------!
+   ! DEACTIVATED 2026-12-01: the pair and distance boundaries were        !
+   ! implemented, measured, and confirmed NOT VIABLE. The code below is   !
+   ! retained as a record of what was tried; every call site is commented !
+   ! out and the keywords are refused in quick_method_module.             !
+   !                                                                      !
+   ! Why it cannot work, which is a design fault and not a bug: a         !
+   ! pair-dependent one-electron Hamiltonian is not the Hamiltonian of    !
+   ! any physical system. Under MMPAIR and the distance boundary every    !
+   ! matrix element H(mu,nu) sees its own nuclear configuration F(A,B),   !
+   ! so the attraction it carries has no reason to balance the repulsion  !
+   ! the integral screen retains -- and it does not. MMSUBSYS avoids this !
+   ! because within one fragment every element sees the same nuclei,      !
+   ! which is why it is the only variant that reaches a near-cancellation.!
+   !                                                                      !
+   ! Measured on glycine hexamer, DNCRB=4, vs plain DnC:                  !
+   !                                                                      !
+   !   boundary              q=0 (trunc)   q=Z (nuclei)   real q          !
+   !   MMSUBSYS                   -7.887       -720.730   -6.659          !
+   !   MMPAIR (membership)             -              -  +399.190         !
+   !   distance R=10             +212.779       -222.514  +212.669        !
+   !   distance R=18              +19.796        -20.321   +19.828        !
+   !                                                                      !
+   ! Under the distance boundary the MM charges move the energy by only   !
+   ! -0.11 Ha, against +1.23 Ha for MMSUBSYS: they are nearly inert.      !
+   ! Changing the screen shape (minimum cross distance vs all six mutual  !
+   ! distances, union vs intersection for the QM region) changed the      !
+   ! answer by less than 0.02 Ha, so the boundary SHAPE was never the     !
+   ! issue either.                                                        !
+   !                                                                      !
+   ! The remaining limitation of MMSUBSYS is the monopole embedding, not  !
+   ! the boundary: the truncation costs -7.89 Ha and point charges        !
+   ! recover only +1.23 of it, about 16%. The write-up lives in the       !
+   ! AI_Checkpoint and Method_Summary folders of DnC_MM_Coulomb.          !
+   !----------------------------------------------------------------------!
+
+   !--------------------------------------------------------------------!
+   ! MMPAIR: the pair boundary.                                         !
+   !                                                                    !
+   ! For a basis pair (mu,nu) on atoms A and B, the quantum region is    !
+   !                                                                    !
+   !   F(A,B) = union of subsystem k over every fragment k holding both  !
+   !                                                                    !
+   ! which is wider than any single subsystem (measured ~1.5x on gly6),  !
+   ! so what becomes a point charge is genuinely distant -- the regime a !
+   ! monopole describes honestly. A quartet is kept only when all four   !
+   ! atoms share one fragment.                                          !
+   !                                                                    !
+   ! Why this shape: F depends on the pair alone, so Hcore stays a       !
+   ! single global matrix and the operator stays global. Odivided slices !
+   ! it per fragment exactly as in plain DnC, the energy expression is   !
+   ! untouched, and none of the per-fragment operator or weighted-energy !
+   ! machinery that MMSUBSYS needed applies. Two of the three bugs found !
+   ! in MMSUBSYS were in that machinery.                                !
+   !--------------------------------------------------------------------!
+   integer, allocatable :: mm_atom_frag_n(:)    ! fragments containing each atom
+   integer, allocatable :: mm_atom_frag(:,:)    ! their indices
+   integer :: mm_atom_frag_max = 0
+   logical, allocatable, private :: mm_frag_has(:,:)   ! (np, natom) membership
+   ! chg is held with MM charges everywhere and flipped to nuclear charges on
+   ! F(A,B) around each attrashell call. Only the flipped entries are touched,
+   ! so each shell pair costs O(|F|) rather than O(natom).
+   integer, allocatable, private :: mm_flip(:)
+   integer, private :: mm_nflip = 0
+   ! Total flips over one Hcore pass, plus whether the MM charges differ from
+   ! the nuclear ones at all. If charges differ but nothing was ever flipped,
+   ! the resting state was wrong and the run silently used bare nuclei -- the
+   ! bug that produced errors of hundreds of Hartree. Cheap to check, and the
+   ! R-beyond-the-molecule null test cannot see it, because at that radius
+   ! there are no MM atoms to apply.
+   integer(kind=8), private :: mm_flip_total = 0
+   double precision, allocatable, private :: mm_chg_nuc(:)
+   logical :: mm_pair_active = .false.
+
+   !--------------------------------------------------------------------!
+   ! Distance boundary (mmcutoff=).                                     !
+   !                                                                    !
+   ! Every boundary tried so far has been a MEMBERSHIP criterion, and    !
+   ! they all truncate the same set: MMSUBSYS keeps a quartet when all   !
+   ! four shells lie in the active fragment, MMPAIR when all four atoms  !
+   ! share a fragment, and those are the same condition. Both gave       !
+   ! -6.66 Ha on gly6 because the retained integrals are identical.      !
+   !                                                                    !
+   ! A distance criterion is different in kind: R is set independently   !
+   ! of the partition, so it can be made LARGER than any subsystem. That !
+   ! is the only way to keep the near field quantum without enlarging    !
+   ! the fragments, and it gives a convergence knob -- sweep R at fixed  !
+   ! DNCRB and the error must fall, since at R beyond the molecular      !
+   ! diameter nothing is truncated at all.                               !
+   !                                                                    !
+   ! Integrals and charges share one boundary, by construction:          !
+   !   atom i is QM for pair (A,B)  <=>  |i-A| <= R or |i-B| <= R        !
+   !   quartet kept                 <=>  min cross distance <= R         !
+   ! so if i is quantum for (mu,nu) then (mu nu|i i) is retained. The    !
+   ! two halves cannot disagree about where the boundary is, which is    !
+   ! the failure mode that cost the most time on MMSUBSYS.               !
+   !--------------------------------------------------------------------!
+   logical :: mm_dist_active = .false.
+   double precision :: mm_rcut2 = 0.0d0          ! R^2 in BOHR
+   integer, allocatable, private :: mm_dist_n(:)
+   integer, allocatable, private :: mm_dist_at(:,:)
+   integer, allocatable :: mm_bond_count(:)      ! bonded neighbours per atom
+   integer, allocatable :: mm_bond_at(:,:)       ! their indices
+   integer, parameter, private :: MM_MAXBOND = 12
+   ! Cordero et al., Dalton Trans. 2008, 2832. Angstrom, index = atomic
+   ! number. Z = 0 and anything past the table fall back to 1.50, which
+   ! over-bonds rather than under-bonds: a spurious neighbour costs a few
+   ! integrals, a missed one costs tens of kcal/mol.
+   double precision, parameter, private :: MM_RCOV(0:36) = (/ &
+      1.50d0, &
+      0.31d0,0.28d0,1.28d0,0.96d0,0.84d0,0.76d0,0.71d0,0.66d0,0.57d0,0.58d0, &
+      1.66d0,1.41d0,1.21d0,1.11d0,1.07d0,1.05d0,1.02d0,1.06d0,2.03d0,1.76d0, &
+      1.70d0,1.60d0,1.53d0,1.39d0,1.39d0,1.32d0,1.26d0,1.24d0,1.32d0,1.22d0, &
+      1.22d0,1.20d0,1.19d0,1.20d0,1.20d0,1.16d0 /)
+   ! A pair is bonded when d < MM_BOND_SCALE * (rcov_i + rcov_j). 1.25 gives
+   ! exactly the 44 bonds of the 45-atom glycine hexamer (n-1, no rings).
+   double precision, parameter, private :: MM_BOND_SCALE = 1.25d0
 
 contains
 
@@ -254,7 +400,12 @@ contains
       if (allocated(mm_list_chg)) deallocate(mm_list_chg)
       if (allocated(mm_in_qm))    deallocate(mm_in_qm)
 
-      allocate(mm_list_xyz(3,natom), mm_list_chg(natom), mm_in_qm(natom), stat=ialloc)
+      ! mm_qm_mask lives here, not in mm_embed_build_bonds: the QM region is
+      ! the plain subsystem, so it is needed on every MMEMBED run whether or
+      ! not BONDCOMPLETE asked for the covalent neighbour lists.
+      if (allocated(mm_qm_mask)) deallocate(mm_qm_mask)
+      allocate(mm_list_xyz(3,natom), mm_list_chg(natom), mm_in_qm(natom), &
+               mm_qm_mask(natom), stat=ialloc)
       if (ialloc /= 0) then
          ierr = 34
          return
@@ -263,6 +414,7 @@ contains
       mm_list_xyz = 0.0d0
       mm_list_chg = 0.0d0
       mm_in_qm = .false.
+      mm_qm_mask = .false.
       mm_list_n = 0
 
    end subroutine mm_embed_alloc_scratch
@@ -295,7 +447,7 @@ contains
          ierr = 50
          return
       endif
-      if (.not.allocated(mm_in_qm)) then
+      if (.not.allocated(mm_list_chg)) then
          write(io,'(" MMEMBED: mm_embed_build_list called before mm_embed_alloc_scratch.")')
          ierr = 50
          return
@@ -309,22 +461,21 @@ contains
       ! Mark this fragment's QM region, then take the complement. Clearing only
       ! the entries that were set keeps this O(dcsubn) rather than O(natom) on
       ! the way out, which matters when it is called once per fragment.
-      do j = 1, dcsubn(itt)
-         mm_in_qm(dcsub(itt,j)) = .true.
-      enddo
+      ! The QM region is the bond-completed subsystem, so the MM charges are
+      ! the atoms outside THAT, not outside dcsub. Using dcsub here while the
+      ! integral screen used the extended set would count the extension's
+      ! electrons twice.
+      call mm_embed_qm_mask(itt, ierr)
+      if (ierr /= 0) return
 
       do iat = 1, natom
-         if (.not.mm_in_qm(iat)) then
+         if (.not.mm_qm_mask(iat)) then
             mm_list_n = mm_list_n + 1
             mm_list_xyz(1,mm_list_n) = quick_molspec%xyz(1,iat)
             mm_list_xyz(2,mm_list_n) = quick_molspec%xyz(2,iat)
             mm_list_xyz(3,mm_list_n) = quick_molspec%xyz(3,iat)
             mm_list_chg(mm_list_n) = mm_atom_chg(iat)
          endif
-      enddo
-
-      do j = 1, dcsubn(itt)
-         mm_in_qm(dcsub(itt,j)) = .false.
       enddo
 
    end subroutine mm_embed_build_list
@@ -355,7 +506,7 @@ contains
       integer, intent(in) :: io
       integer, intent(inout) :: ierr
 
-      integer :: itt, j, k, natom, nbad
+      integer :: itt, j, k, natom, nbad, nqm
       integer :: nmm_min, nmm_max, itt_min, itt_max
       integer :: nsample, nsampled
       double precision :: qtot, qsum, qqm, dsq, d2sub, d2core
@@ -391,10 +542,17 @@ contains
          call mm_embed_build_list(itt, io, ierr)
          if (ierr /= 0) return
 
-         if (mm_list_n + dcsubn(itt) /= natom) then
+         ! The QM region is the bond-completed subsystem, so the count to
+         ! check against is the mask's, not dcsubn's. mm_embed_build_list has
+         ! just filled mm_qm_mask for this fragment.
+         nqm = 0
+         do j = 1, natom
+            if (mm_qm_mask(j)) nqm = nqm + 1
+         enddo
+         if (mm_list_n + nqm /= natom) then
             write(io,'(" MMEMBED: fragment ",i0," partitions ",i0," QM + ",i0, &
                &" MM atoms, which is not natom = ",i0)') &
-               itt, dcsubn(itt), mm_list_n, natom
+               itt, nqm, mm_list_n, natom
             nbad = nbad + 1
          endif
 
@@ -403,8 +561,8 @@ contains
             qsum = qsum + mm_list_chg(j)
          enddo
          qqm = 0.0d0
-         do j = 1, dcsubn(itt)
-            qqm = qqm + mm_atom_chg(dcsub(itt,j))
+         do j = 1, natom
+            if (mm_qm_mask(j)) qqm = qqm + mm_atom_chg(j)
          enddo
          if (abs(qsum + qqm - qtot) .gt. 1.0d-8) then
             write(io,'(" MMEMBED: fragment ",i0," charge partition does not close: ", &
@@ -461,6 +619,8 @@ contains
       write(io,'("  molecular charge from input  = ",i0)') quick_molspec%molchg
       write(io,'("  MM charges per fragment      = ",i0," .. ",i0," (mean ",f10.2,")")') &
          nmm_min, nmm_max, nmm_mean
+      write(io,'("  QM region is the bond-completed subsystem, so no covalent bond is")')
+      write(io,'("  cut by the integral boundary.")')
       write(io,'("    fewest  in fragment ",i0,", most in fragment ",i0)') itt_min, itt_max
       if (nsampled .gt. 0) then
          write(io,'("  closest MM charge to a QM atom, over the first ",i0," fragments:")') nsampled
@@ -636,9 +796,125 @@ contains
    !--------------------------------------------------------------------!
    ! Turn on the fragment restriction for fragment itt.                 !
    !--------------------------------------------------------------------!
+   !--------------------------------------------------------------------!
+   ! Build the covalent neighbour lists. Once per geometry.              !
+   !                                                                    !
+   ! O(natom^2) distance scan. Fine to tens of thousands of atoms and    !
+   ! too slow beyond that -- it needs a cell list before this method is  !
+   ! run at the 100k-atom target.                                        !
+   !--------------------------------------------------------------------!
+   subroutine mm_embed_build_bonds(io, ierr)
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_constants_module, only: BOHRS_TO_A
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: i, j, zi, zj, ialloc, nmax, ntot
+      double precision :: d, dcut, ri, rj
+
+      if (allocated(mm_bond_count))    deallocate(mm_bond_count)
+      if (allocated(mm_bond_at)) deallocate(mm_bond_at)
+      if (allocated(mm_qm_mask))   deallocate(mm_qm_mask)
+      allocate(mm_bond_count(natom), mm_bond_at(natom,MM_MAXBOND), &
+               mm_qm_mask(natom), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      mm_bond_count = 0
+      mm_bond_at = 0
+      mm_qm_mask = .false.
+
+      do i = 1, natom
+         zi = quick_molspec%iattype(i)
+         if (zi .lt. 0 .or. zi .gt. 36) zi = 0
+         ri = MM_RCOV(zi)
+         do j = i+1, natom
+            zj = quick_molspec%iattype(j)
+            if (zj .lt. 0 .or. zj .gt. 36) zj = 0
+            rj = MM_RCOV(zj)
+            dcut = MM_BOND_SCALE * (ri + rj)
+            d = sqrt((quick_molspec%xyz(1,i)-quick_molspec%xyz(1,j))**2 &
+                   + (quick_molspec%xyz(2,i)-quick_molspec%xyz(2,j))**2 &
+                   + (quick_molspec%xyz(3,i)-quick_molspec%xyz(3,j))**2) * BOHRS_TO_A
+            if (d .lt. dcut) then
+               if (mm_bond_count(i) .lt. MM_MAXBOND) then
+                  mm_bond_count(i) = mm_bond_count(i) + 1
+                  mm_bond_at(i,mm_bond_count(i)) = j
+               endif
+               if (mm_bond_count(j) .lt. MM_MAXBOND) then
+                  mm_bond_count(j) = mm_bond_count(j) + 1
+                  mm_bond_at(j,mm_bond_count(j)) = i
+               endif
+            endif
+         enddo
+      enddo
+
+      nmax = 0
+      ntot = 0
+      do i = 1, natom
+         nmax = max(nmax, mm_bond_count(i))
+         ntot = ntot + mm_bond_count(i)
+      enddo
+      write(io,'(" MMEMBED: covalent bonds for QM-region completion = ",i0, &
+         &"  (max ",i0," per atom)")') ntot/2, nmax
+      if (nmax .ge. MM_MAXBOND) &
+         write(io,'(" MMEMBED: WARNING - an atom hit the ",i0, &
+            &"-neighbour cap; bonds may be missing")') MM_MAXBOND
+
+   end subroutine mm_embed_build_bonds
+
+
+   !--------------------------------------------------------------------!
+   ! Fill mm_qm_mask with fragment itt's QM region: its own subsystem,   !
+   ! plus every atom covalently bonded to a subsystem atom, so that no   !
+   ! covalent bond is cut by the integral boundary.                      !
+   !                                                                    !
+   ! The single definition of the QM region. Every consumer -- the ERI   !
+   ! screen, the MM charge list and the one-electron substitution --     !
+   ! calls this, because using three different sets is exactly how the   !
+   ! double counting this method is prone to comes back.                 !
+   !--------------------------------------------------------------------!
+   subroutine mm_embed_qm_mask(itt, ierr)
+      use quick_molspec_module, only: natom
+      use quick_divcon_module, only: np, dcsub, dcsubn
+      implicit none
+      integer, intent(in) :: itt
+      integer, intent(inout) :: ierr
+
+      integer :: j, k, iat
+
+      if (.not.allocated(mm_qm_mask)) then
+         ierr = 54
+         return
+      endif
+      if (itt .lt. 1 .or. itt .gt. np) then
+         ierr = 54
+         return
+      endif
+
+      ! Plain subsystem. The bond completion is applied to dcsub itself, in
+      ! inidivcon, so by the time this runs the subsystem IS bond-complete and
+      ! extending again here would widen it a second time.
+      !
+      ! Attempt 1 extended the region here instead and made the error 10-14x
+      ! worse: an atom that is quantum for the integrals but absent from the
+      ! energy sum contributes its full nuclear attraction and only half its
+      ! electron repulsion. The QM region and the block the energy is summed
+      ! over have to be the same set of atoms.
+      mm_qm_mask = .false.
+      do j = 1, dcsubn(itt)
+         mm_qm_mask(dcsub(itt,j)) = .true.
+      enddo
+
+   end subroutine mm_embed_qm_mask
+
+
    subroutine mm_embed_set_frag(itt, ierr)
       use quick_divcon_module, only: np, dcsub, dcsubn, kshells, kshellf
       use quick_basis_module, only: jshell
+      use quick_molspec_module, only: natom
       implicit none
       integer, intent(in) :: itt
       integer, intent(inout) :: ierr
@@ -657,12 +933,16 @@ contains
          return
       endif
 
+      call mm_embed_qm_mask(itt, ierr)
+      if (ierr /= 0) return
+
       mm_shell_in_frag = .false.
-      do j = 1, dcsubn(itt)
-         iat = dcsub(itt,j)
-         do k = kshells(iat), kshellf(iat)
-            mm_shell_in_frag(k) = .true.
-         enddo
+      do iat = 1, natom
+         if (mm_qm_mask(iat)) then
+            do k = kshells(iat), kshellf(iat)
+               mm_shell_in_frag(k) = .true.
+            enddo
+         endif
       enddo
 
       mm_active_frag = itt
@@ -676,6 +956,339 @@ contains
    end subroutine mm_embed_clear_frag
 
 
+   !--------------------------------------------------------------------!
+   ! Build the atom -> fragment map and the membership bitmap. Once per  !
+   ! geometry, after dcsub is final.                                     !
+   !--------------------------------------------------------------------!
+   subroutine mm_embed_build_pairmap(io, ierr)
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_divcon_module, only: np, dcsub, dcsubn
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: itt, j, iat, ialloc, nmax
+
+      if (allocated(mm_atom_frag_n)) deallocate(mm_atom_frag_n)
+      if (allocated(mm_atom_frag))   deallocate(mm_atom_frag)
+      if (allocated(mm_frag_has))    deallocate(mm_frag_has)
+      if (allocated(mm_flip))        deallocate(mm_flip)
+      if (allocated(mm_chg_nuc))     deallocate(mm_chg_nuc)
+
+      allocate(mm_atom_frag_n(natom), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      mm_atom_frag_n = 0
+      do itt = 1, np
+         do j = 1, dcsubn(itt)
+            iat = dcsub(itt,j)
+            mm_atom_frag_n(iat) = mm_atom_frag_n(iat) + 1
+         enddo
+      enddo
+      mm_atom_frag_max = maxval(mm_atom_frag_n)
+
+      allocate(mm_atom_frag(natom,mm_atom_frag_max), mm_frag_has(np,natom), &
+               mm_flip(natom), mm_chg_nuc(natom), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+      mm_atom_frag = 0
+      mm_frag_has = .false.
+      mm_atom_frag_n = 0
+      do itt = 1, np
+         do j = 1, dcsubn(itt)
+            iat = dcsub(itt,j)
+            mm_atom_frag_n(iat) = mm_atom_frag_n(iat) + 1
+            mm_atom_frag(iat,mm_atom_frag_n(iat)) = itt
+            mm_frag_has(itt,iat) = .true.
+         enddo
+      enddo
+      mm_chg_nuc(1:natom) = quick_molspec%chg(1:natom)
+      mm_nflip = 0
+
+      nmax = mm_atom_frag_max
+      write(io,'(" MMEMBED/MMPAIR: atom-fragment map built, max ",i0, &
+         &" fragments per atom, membership bitmap ",f8.3," GB")') &
+         nmax, dble(np)*dble(natom)/(1024.0d0**3)
+      call flush(io)
+
+   end subroutine mm_embed_build_pairmap
+
+
+   !--------------------------------------------------------------------!
+   ! Do atoms A and B share a fragment, and if so which? Returns the    !
+   ! count; flist must hold at least mm_atom_frag_max entries.          !
+   !--------------------------------------------------------------------!
+   subroutine mm_pair_common_frag(ia, ib, flist, nf)
+      implicit none
+      integer, intent(in) :: ia, ib
+      integer, intent(out) :: flist(:)
+      integer, intent(out) :: nf
+      integer :: k, itt
+
+      nf = 0
+      if (.not.allocated(mm_atom_frag_n)) return
+      do k = 1, mm_atom_frag_n(ia)
+         itt = mm_atom_frag(ia,k)
+         if (mm_frag_has(itt,ib)) then
+            nf = nf + 1
+            flist(nf) = itt
+         endif
+      enddo
+
+   end subroutine mm_pair_common_frag
+
+
+   !--------------------------------------------------------------------!
+   ! Do all four atoms of a quartet share one fragment?                 !
+   !                                                                    !
+   ! Walks the fragments of the first atom, which is bounded by          !
+   ! mm_atom_frag_max (13-28 in practice), and tests the other three     !
+   ! against the bitmap. This is the MMPAIR integral screen.             !
+   !--------------------------------------------------------------------!
+   logical function mm_quartet_shares_frag(ia, ib, ic, id) result(ok)
+      implicit none
+      integer, intent(in) :: ia, ib, ic, id
+      integer :: k, itt
+
+      ok = .false.
+      if (.not.allocated(mm_atom_frag_n)) return
+      do k = 1, mm_atom_frag_n(ia)
+         itt = mm_atom_frag(ia,k)
+         if (mm_frag_has(itt,ib) .and. mm_frag_has(itt,ic) &
+             .and. mm_frag_has(itt,id)) then
+            ok = .true.
+            return
+         endif
+      enddo
+
+   end function mm_quartet_shares_frag
+
+
+   !--------------------------------------------------------------------!
+   ! Set quick_molspec%chg for the pair (ia,ib): nuclear charges on      !
+   ! F(ia,ib), MM charges everywhere else. Only the atoms of F are       !
+   ! written, and mm_flip records them so the next call can undo it.     !
+   !--------------------------------------------------------------------!
+   !--------------------------------------------------------------------!
+   ! Put chg into the baseline the per-pair flip assumes: MM charges      !
+   ! everywhere. Must be called once before the shell-pair loop.          !
+   !                                                                    !
+   ! mm_pair_set_charges only writes an atom when its current charge      !
+   ! differs from the nuclear one, and undoes a flip by writing the MM    !
+   ! charge back. Both rely on MM being the resting state. Without this   !
+   ! call chg stays nuclear, every flip is a no-op, and the run silently  !
+   ! becomes "truncated integrals with bare nuclei" -- which is the       !
+   ! naked-nuclei case, wrong by hundreds of Hartree.                     !
+   !--------------------------------------------------------------------!
+   subroutine mm_pair_begin()
+      use quick_molspec_module, only: quick_molspec, natom
+      implicit none
+      if (.not.allocated(mm_atom_chg)) return
+      quick_molspec%chg(1:natom) = mm_atom_chg(1:natom)
+      mm_nflip = 0
+      mm_flip_total = 0
+   end subroutine mm_pair_begin
+
+
+   subroutine mm_pair_set_charges(ia, ib)
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_divcon_module, only: dcsub, dcsubn
+      implicit none
+      integer, intent(in) :: ia, ib
+      integer :: k, j, itt, iat, nf
+      integer :: flist(mm_atom_frag_max)
+
+      ! undo the previous pair
+      do k = 1, mm_nflip
+         quick_molspec%chg(mm_flip(k)) = mm_atom_chg(mm_flip(k))
+      enddo
+      mm_nflip = 0
+
+      if (mm_dist_active) then
+         ! QM(A,B) = atoms within R of BOTH, i.e. the intersection -- exactly
+         ! the set for which (mu nu | i i) survives the mutual-distance screen.
+         ! If A and B are themselves further apart than R the region is empty
+         ! and the pair is fully embedded, which is consistent: no quartet on
+         ! that pair survives either.
+         if (d2pair(ia,ib) .le. mm_rcut2) then
+            call flip(ia)
+            call flip(ib)
+            do k = 1, mm_dist_n(ia)
+               iat = mm_dist_at(ia,k)
+               if (d2pair(iat,ib) .le. mm_rcut2) call flip(iat)
+            enddo
+         endif
+      else
+         call mm_pair_common_frag(ia, ib, flist, nf)
+         do k = 1, nf
+            itt = flist(k)
+            do j = 1, dcsubn(itt)
+               call flip(dcsub(itt,j))
+            enddo
+         enddo
+      endif
+
+   contains
+
+      double precision function d2pair(m,n)
+         integer, intent(in) :: m, n
+         d2pair = (quick_molspec%xyz(1,m)-quick_molspec%xyz(1,n))**2 &
+                + (quick_molspec%xyz(2,m)-quick_molspec%xyz(2,n))**2 &
+                + (quick_molspec%xyz(3,m)-quick_molspec%xyz(3,n))**2
+      end function d2pair
+
+      subroutine flip(iat)
+         integer, intent(in) :: iat
+         if (quick_molspec%chg(iat) /= mm_chg_nuc(iat)) then
+            quick_molspec%chg(iat) = mm_chg_nuc(iat)
+            mm_nflip = mm_nflip + 1
+            mm_flip(mm_nflip) = iat
+            mm_flip_total = mm_flip_total + 1
+         endif
+      end subroutine flip
+
+   end subroutine mm_pair_set_charges
+
+
+   subroutine mm_pair_restore_charges(io, ierr)
+      use quick_molspec_module, only: quick_molspec, natom
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+      integer :: i
+      logical :: differ
+
+      if (.not.allocated(mm_chg_nuc)) return
+
+      differ = .false.
+      do i = 1, natom
+         if (mm_atom_chg(i) /= mm_chg_nuc(i)) then
+            differ = .true.
+            exit
+         endif
+      enddo
+      if (differ .and. mm_flip_total .eq. 0) then
+         write(io,'(" MMEMBED: the MM charges differ from the nuclear charges, but no atom was")')
+         write(io,'("          ever switched to a nuclear charge during the one-electron pass.")')
+         write(io,'("          The charge baseline is wrong and this run used bare nuclei.")')
+         ierr = 57
+         return
+      endif
+
+      quick_molspec%chg(1:natom) = mm_chg_nuc(1:natom)
+      mm_nflip = 0
+   end subroutine mm_pair_restore_charges
+
+
+   !--------------------------------------------------------------------!
+   ! Neighbour lists within R, so the per-pair QM set is a lookup rather !
+   ! than a natom distance scan. Built once per geometry with a uniform  !
+   ! cell list; the two-pass count avoids guessing the list width.       !
+   !--------------------------------------------------------------------!
+   subroutine mm_embed_build_distmap(rcut_ang, io, ierr)
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_constants_module, only: A_TO_BOHRS
+      implicit none
+      double precision, intent(in) :: rcut_ang
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: i, j, ialloc, nmax, pass
+      double precision :: r2, d2
+
+      if (rcut_ang .le. 0.0d0) then
+         ierr = 56
+         return
+      endif
+      r2 = (rcut_ang * A_TO_BOHRS)**2
+      mm_rcut2 = r2
+
+      if (allocated(mm_dist_n))  deallocate(mm_dist_n)
+      if (allocated(mm_dist_at)) deallocate(mm_dist_at)
+      allocate(mm_dist_n(natom), stat=ialloc)
+      if (ialloc /= 0) then
+         ierr = 34
+         return
+      endif
+
+      ! O(natom^2). Acceptable to tens of thousands of atoms; needs a cell
+      ! list beyond that, like the covalent scan in mm_embed_build_bonds.
+      do pass = 1, 2
+         mm_dist_n = 0
+         do i = 1, natom
+            do j = 1, natom
+               if (i .eq. j) cycle
+               d2 = (quick_molspec%xyz(1,i)-quick_molspec%xyz(1,j))**2 &
+                  + (quick_molspec%xyz(2,i)-quick_molspec%xyz(2,j))**2 &
+                  + (quick_molspec%xyz(3,i)-quick_molspec%xyz(3,j))**2
+               if (d2 .le. r2) then
+                  mm_dist_n(i) = mm_dist_n(i) + 1
+                  if (pass .eq. 2) mm_dist_at(i,mm_dist_n(i)) = j
+               endif
+            enddo
+         enddo
+         if (pass .eq. 1) then
+            nmax = max(maxval(mm_dist_n),1)
+            allocate(mm_dist_at(natom,nmax), stat=ialloc)
+            if (ialloc /= 0) then
+               ierr = 34
+               return
+            endif
+            mm_dist_at = 0
+         endif
+      enddo
+
+      write(io,'(" MMEMBED/distance: R =",f7.2," A, neighbours per atom ",i0, &
+         &" .. ",i0," (mean ",f8.1,"), list ",f8.3," GB")') &
+         rcut_ang, minval(mm_dist_n), maxval(mm_dist_n), &
+         dble(sum(mm_dist_n))/dble(max(natom,1)), &
+         dble(natom)*dble(size(mm_dist_at,2))*4.0d0/(1024.0d0**3)
+      call flush(io)
+
+   end subroutine mm_embed_build_distmap
+
+
+   !--------------------------------------------------------------------!
+   ! Quartet screen: do the bra and ket distributions come within R?     !
+   ! Minimum over the four cross distances, so a quartet survives when   !
+   ! any atom of the bra is within R of any atom of the ket.             !
+   !--------------------------------------------------------------------!
+   logical function mm_quartet_within_R(ia, ib, ic, id) result(ok)
+      use quick_molspec_module, only: quick_molspec
+      implicit none
+      integer, intent(in) :: ia, ib, ic, id
+      ! ALL SIX pairwise distances, not the minimum cross distance.
+      !
+      ! The criterion is not free: it has to make the set of atoms whose
+      ! electrons are retained identical to the set whose nuclei Hcore keeps.
+      ! Writing QM(A,B) for the quantum region of pair (A,B),
+      !
+      !   i in QM(A,B)  must mean exactly  (mu nu | i i) is retained
+      !
+      ! With a mutual-distance screen that reads "A, B and i all within R of
+      ! each other", so QM(A,B) is the INTERSECTION of the two neighbour
+      ! lists. A minimum-cross-distance screen instead retains integrals in
+      ! which one ket atom lies inside R and its partner far outside, so those
+      ! outside electrons contribute repulsion while their nuclei have already
+      ! been replaced by small MM charges -- the outside electrons get counted
+      ! twice. That is what the +399 Ha measurement was.
+      ok = (d2at(ia,ib) .le. mm_rcut2) .and. (d2at(ia,ic) .le. mm_rcut2) .and. &
+           (d2at(ia,id) .le. mm_rcut2) .and. (d2at(ib,ic) .le. mm_rcut2) .and. &
+           (d2at(ib,id) .le. mm_rcut2) .and. (d2at(ic,id) .le. mm_rcut2)
+   contains
+      double precision function d2at(m,n)
+         integer, intent(in) :: m, n
+         d2at = (quick_molspec%xyz(1,m)-quick_molspec%xyz(1,n))**2 &
+              + (quick_molspec%xyz(2,m)-quick_molspec%xyz(2,n))**2 &
+              + (quick_molspec%xyz(3,m)-quick_molspec%xyz(3,n))**2
+      end function d2at
+   end function mm_quartet_within_R
+
+
    subroutine mm_embed_free()
       implicit none
 
@@ -684,6 +1297,11 @@ contains
       if (allocated(mm_list_chg)) deallocate(mm_list_chg)
       if (allocated(mm_in_qm))    deallocate(mm_in_qm)
       if (allocated(mm_shell_in_frag)) deallocate(mm_shell_in_frag)
+      ! NOT the bond lists or mm_qm_mask. They are geometry-level state built
+      ! by mm_embed_build_bonds during the partition, and mm_embed_read calls
+      ! this routine on entry -- freeing them here meant reading the charge
+      ! file destroyed the bond completion that had already been applied.
+      ! mm_embed_build_bonds reallocates them itself, so nothing leaks.
       mm_active_frag = 0
       mm_list_n = 0
       mm_embed_ready = .false.

@@ -607,7 +607,10 @@ endif
          ! Under MMEMBED, ODCSub was filled by mm_embed_build_operators inside
          ! scf_operatordc, which replaced the global build rather than running
          ! after it. There is no global operator to slice.
-         if (.not.quick_method%mmembed) call Odivided
+         ! Only MMSUBSYS fills ODCSub itself (inside scf_operatordc). The pair
+         ! and distance boundaries leave a global operator to slice, exactly as
+         ! plain DnC does.
+         if (.not.(quick_method%mmembed .and. quick_method%mmscope .eq. 1)) call Odivided
 
          !--------------------------------------------
          ! recover basis number

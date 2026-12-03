@@ -133,6 +133,13 @@ module quick_method_module
         ! global one bit for bit, which is the regression gate for the
         ! restructuring. Validation mode only -- it costs np global builds.
         logical :: mmnotrunc = .false.
+        ! Extend every DnC subsystem by one covalent shell, so no subsystem
+        ! boundary cuts a covalent bond. A property of the PARTITION, not of
+        ! MMEMBED -- exposed on its own so plain DnC can use the same
+        ! partition, which is what makes a like-for-like reference possible.
+        ! MMEMBED switches it on because the method needs it; see
+        ! AI_Checkpoint/04_OPEN_BUG.md.
+        logical :: bondcomplete = .false.
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
@@ -323,6 +330,7 @@ module quick_method_module
             call MPI_BCAST(self%mmscope,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmcutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmnotrunc,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%bondcomplete,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%densdiis,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%ifragbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -505,7 +513,7 @@ module quick_method_module
                     write(io,'("      QM/MM BOUNDARY = DnC SUBSYSTEM, CORE+BUFFER (MMSUBSYS) ")')
                 endif
                 if (self%mmcutoff .gt. 0.0d0) then
-                    write(io,'("      MM CHARGE CUTOFF =",f8.2," A")') self%mmcutoff
+                    write(io,'("      QM/MM BOUNDARY = DISTANCE, R =",f8.2," A (overrides the scope above) ")') self%mmcutoff
                 else
                     write(io,'("      MM CHARGE CUTOFF = NONE (all atoms outside the QM region) ")')
                 endif
@@ -604,6 +612,11 @@ module quick_method_module
             if (self%esp_grid)      write(io,'(" ELECTROSTATIC POTENTIAL CALCULATION")')
             if (self%efield_grid)      write(io,'(" ELECTROSTATIC FIELD CALCULATION")')
             if (self%efg_grid)      write(io,'(" ELECTRIC FIELD GRADIENT CALCULATION")')
+
+            if (self%bondcomplete .and. .not.self%DivCon) then
+                call PrtWrn(io,"BONDCOMPLETE ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
+                self%bondcomplete = .false.
+            endif
 
             if (self%DIVCON) then
                 write(io,'(" DIV & CON METHOD")',advance="no")
@@ -749,6 +762,7 @@ module quick_method_module
             endif
 
             if (found_keyword(keyWD,'MMNOTRUNC')) self%mmnotrunc=.true.
+            if (found_keyword(keyWD,'BONDCOMPLETE')) self%bondcomplete=.true.
             ! Fragment and stop, the divide-and-conquer counterpart of
             ! MFCCFRAG. Builds the DnC core/buffer subsystems, writes their
             ! geometries and stops before the SCF, so the partitioning can be
@@ -1246,6 +1260,7 @@ module quick_method_module
             self%mmscope = 1           ! MMSUBSYS (option A) unless MMPAIR is given
             self%mmcutoff = 0.0d0      ! no distance cutoff on the MM charges
             self%mmnotrunc = .false.   ! restrict the 2e term to each fragment
+            self%bondcomplete = .false.! extend subsystems by one covalent shell
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
@@ -1384,7 +1399,7 @@ module quick_method_module
             !     demanded, because it is an internal optimization and not an
             !     algorithm the user selected -- but it is announced in the job
             !     card, since it costs speed.
-            if (self%mmembed .and. .not.self%densdiis) then
+            if (self%mmembed .and. self%mmscope .eq. 1 .and. .not.self%densdiis) then
                 call PrtErr(io,'MMEMBED requires DENSDIIS.')
                 write(io,'(" MMEMBED builds each fragment''s operator separately, so there is no")')
                 write(io,'(" single global operator for the ordinary DIIS to extrapolate. Without")')
@@ -1395,22 +1410,39 @@ module quick_method_module
                 return
             endif
 
-            if (self%mmembed) then
+            if (self%mmembed .and. self%mmscope .eq. 1) then
                 ! Beyond iscf, so the deltaO branch can never be taken.
                 self%ncyc = self%iscf + 1
+                ! MMEMBED deliberately does NOT imply BONDCOMPLETE. Completing
+                ! the subsystems closes the bonds the integral boundary cuts,
+                ! which looked like the fix, and measured 1.3-2.4x WORSE than
+                ! leaving them cut (AI_Checkpoint/04_OPEN_BUG.md). BONDCOMPLETE
+                ! remains a sound partition option on its own -- plain DnC with
+                ! it stays within ~1e-5 of full QM -- so it is kept and left to
+                ! the user, not forced on this method.
             endif
 
-            ! MMPAIR is accepted by the parser so inputs can be written for it
-            ! now, but it is not implemented. Refused rather than quietly
-            ! treated as MMSUBSYS: the two boundaries give different energies,
-            ! so a silent fallback would produce output files that cannot be
-            ! told apart in an accuracy comparison.
-            if (self%mmembed .and. self%mmscope .eq. 2) then
-                call PrtErr(io,'MMPAIR (basis-pair QM/MM boundary) is not implemented yet.')
-                write(io,'(" MMEMBED currently supports MMSUBSYS only, where the QM region of")')
-                write(io,'(" fragment k is that fragment''s own core+buffer subsystem.")')
-                write(io,'(" MMPAIR is refused rather than silently treated as MMSUBSYS, because")')
-                write(io,'(" the two boundaries are different methods and give different energies.")')
+            ! MMPAIR and MMCUTOFF: both pair-boundary variants were implemented,
+            ! measured, and confirmed not viable. The code is retained but
+            ! deactivated throughout (see the note in quick_mm_embed_module.f90),
+            ! so the keywords are refused here rather than running a path whose
+            ! call sites are commented out.
+            if (self%mmembed .and. (self%mmscope .eq. 2 .or. self%mmcutoff .gt. 0.0d0)) then
+                call PrtErr(io,'MMPAIR and MMCUTOFF are deactivated: the pair boundary is not viable.')
+                write(io,'(" Both were implemented and measured, and neither can work. A")')
+                write(io,'(" pair-dependent one-electron Hamiltonian is not the Hamiltonian of any")')
+                write(io,'(" physical system: every matrix element sees its own set of nuclei, so")')
+                write(io,'(" the attraction it carries has no reason to balance the repulsion the")')
+                write(io,'(" integral screen retains -- and it does not.")')
+                write(io,'(" ")')
+                write(io,'(" Glycine hexamer, DNCRB=4, error against plain DnC in Hartree:")')
+                write(io,'("     MMSUBSYS                  -6.66")')
+                write(io,'("     MMPAIR (membership)     +399.19")')
+                write(io,'("     MMCUTOFF R = 10 A       +212.67")')
+                write(io,'("     MMCUTOFF R = 18 A        +19.83")')
+                write(io,'(" ")')
+                write(io,'(" Use MMSUBSYS, the default boundary, which keeps one nuclear")')
+                write(io,'(" configuration per fragment and is the only variant that cancels.")')
                 ierr = 53
                 return
             endif

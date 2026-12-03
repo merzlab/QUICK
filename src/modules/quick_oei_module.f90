@@ -69,7 +69,9 @@ contains
   end subroutine get1eEnergy
 
 subroutine get1e(deltaO)
-   use quick_basis_module, only: nbasis, jshell
+   use quick_basis_module, only: nbasis, jshell, quick_basis
+   ! DEACTIVATED with the pair/distance boundary (see quick_mm_embed_module.f90):
+   ! use quick_mm_embed_module, only: mm_pair_set_charges, mm_pair_restore_charges, mm_pair_begin
    use quick_timer_module, only: timer_begin, timer_end, timer_cumer
    use quick_calculated_module, only: quick_qm_struct
    use quick_method_module, only: quick_method
@@ -95,6 +97,7 @@ subroutine get1e(deltaO)
 
    double precision :: temp2d(nbasis,nbasis)
    double precision :: trhc
+   ! integer :: mmierr_oei              ! DEACTIVATED: MMEMBED charge-substitution guard
    logical, intent(in) :: deltaO
 
    !------------------------------------------------
@@ -159,11 +162,38 @@ subroutine get1e(deltaO)
            enddo
          endif
 #else
+         ! DEACTIVATED: the per-shell-pair charge substitution that MMPAIR and
+         ! the distance boundary needed. See the note in
+         ! quick_mm_embed_module.f90 -- a pair-dependent one-electron
+         ! Hamiltonian is not the Hamiltonian of any physical system; this was
+         ! measured and confirmed not viable. MMSUBSYS is unaffected: it builds
+         ! its per-fragment Hcore in src/dnc/mm_embed_hcore.f90, where every
+         ! element of a block sees the same nuclei.
+         !
+         ! if (quick_method%mmembed .and. (quick_method%mmscope .eq. 2 .or. &
+         !     quick_method%mmcutoff .gt. 0.0d0)) then
+         !    ! MM charges are the resting state the per-pair flip assumes.
+         !    call mm_pair_begin()
+         !    do IIsh=1,jshell
+         !       do JJsh=IIsh,jshell
+         !          call mm_pair_set_charges(quick_basis%katom(IIsh), &
+         !                                   quick_basis%katom(JJsh))
+         !          call attrashell(IIsh,JJsh)
+         !       enddo
+         !    enddo
+         !    mmierr_oei = 0
+         !    call mm_pair_restore_charges(iOutFile, mmierr_oei)
+         !    if (mmierr_oei /= 0) then
+         !       call PrtErr(iOutFile,'The MMEMBED one-electron charge substitution did nothing.')
+         !       call quick_exit(iOutFile,1)
+         !    endif
+         ! else
          do IIsh=1,jshell
             do JJsh=IIsh,jshell
                call attrashell(IIsh,JJsh)
             enddo
          enddo
+         ! endif
 #endif
 
          RECORD_TIME(timer_end%T1eV)
