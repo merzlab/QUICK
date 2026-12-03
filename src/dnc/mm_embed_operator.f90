@@ -64,6 +64,8 @@ subroutine mm_embed_build_operators(eel, ierr)
    use quick_eri_cshell_module, only: getCshellEriDC
    use quick_mm_embed_module, only: mm_embed_set_frag, mm_embed_clear_frag
    use quick_files_module, only: iOutFile
+   use quick_molspec_module, only: quick_molspec, natom
+   use quick_mm_embed_module, only: mm_atom_chg
    implicit none
 
    double precision, intent(out) :: eel
@@ -74,14 +76,33 @@ subroutine mm_embed_build_operators(eel, ierr)
    double precision, allocatable :: osave(:,:)
    integer :: nb
    double precision :: hk, fk
+   ! MMCOMP bookkeeping, reported once per build
+   logical, allocatable :: insub(:)
+   double precision :: sumzq, qcomp, qsum, qmin, qmax, qbare
+   integer :: ncomp, nchg, nbare
 
    eel = 0.0d0
    if (.not.quick_method%mmembed) return
 
-   allocate(osave(size(quick_qm_struct%o,1),size(quick_qm_struct%o,2)), stat=ierr)
+   allocate(osave(size(quick_qm_struct%o,1),size(quick_qm_struct%o,2)), insub(natom), stat=ierr)
    if (ierr /= 0) then
       ierr = 34
       return
+   endif
+   insub = .false.
+   qsum = 0.0d0
+   qmin = huge(1.0d0)
+   qmax = -huge(1.0d0)
+   qbare = 0.0d0
+   nchg = 0
+   nbare = 0
+   ! Electrons the outside point charges stand for, summed once over the
+   ! whole molecule; each fragment subtracts its own atoms.
+   sumzq = 0.0d0
+   if (quick_method%mmcomp) then
+      do iat = 1, natom
+         sumzq = sumzq + dble(quick_molspec%iattype(iat)) - mm_atom_chg(iat)
+      enddo
    endif
 
    ! The caller has just finished the global build, and the global operator is
@@ -128,6 +149,30 @@ subroutine mm_embed_build_operators(eel, ierr)
       enddo
 
       !--------------------------------------------------------------
+      ! 1b. MMCOMP: add the potential of this fragment's missing cut-bond
+      !     electrons, measured from the current density. It accumulates
+      !     into the lower triangle like the two-electron term and is
+      !     mirrored with it in 3b; through F_k it enters the energy at
+      !     weight 1/2, the same as dH_k and the 2e term it stands for.
+      !--------------------------------------------------------------
+      if (quick_method%mmcomp) then
+         call mm_embed_comp_potential(itt, natom, insub, sumzq, qcomp, ncomp, ierr)
+         if (ierr /= 0) then
+            quick_qm_struct%o = osave
+            deallocate(osave, insub)
+            return
+         endif
+         qsum = qsum + qcomp
+         qmin = min(qmin, qcomp)
+         qmax = max(qmax, qcomp)
+         nchg = nchg + ncomp
+         if (ncomp .eq. 0) then
+            nbare = nbare + 1
+            qbare = max(qbare, abs(qcomp))
+         endif
+      endif
+
+      !--------------------------------------------------------------
       ! 2-3. Restrict the driver to this fragment and run it. Looping
       !      II over the fragment's own shells rather than all of them
       !      is what makes this cheap: the restriction inside eri.fh
@@ -148,7 +193,7 @@ subroutine mm_embed_build_operators(eel, ierr)
          call mm_embed_set_frag(itt, ierr)
          if (ierr /= 0) then
             call mm_embed_clear_frag()
-            deallocate(osave)
+            deallocate(osave, insub)
             return
          endif
          do jxiao = 1, dcsubn(itt)
@@ -250,9 +295,189 @@ subroutine mm_embed_build_operators(eel, ierr)
    enddo
 
    quick_qm_struct%o = osave
-   deallocate(osave)
+   deallocate(osave, insub)
+
+   ! One line per operator build, i.e. per SCF cycle: the compensation is
+   ! self-consistent, so its convergence is part of the SCF's.
+   if (quick_method%mmcomp) then
+      write(iOutFile,'(" MMCOMP: cut-bond charge per fragment mean ",f9.5," min ",f9.5, &
+         &" max ",f9.5," e; ",i0," charges")', advance='no') &
+         qsum/dble(max(np,1)), qmin, qmax, nchg
+      if (nbare .gt. 0) then
+         write(iOutFile,'("; ",i0," fragment(s) without cut bonds, |residual| <= ",f9.5)') &
+            nbare, qbare
+      else
+         write(iOutFile,'(a)') ''
+      endif
+   endif
 
 end subroutine mm_embed_build_operators
+
+!---------------------------------------------------------------------!
+! mm_embed_comp_potential (MMCOMP)                                    !
+!                                                                     !
+! Fragment k's environment model has two parts: the two-electron term !
+! over density elements with BOTH atoms in the subsystem, and point   !
+! charges q on every outside atom. The electrons they represent are   !
+!                                                                     !
+!     n_k = Tr_{sub,sub}(P S) + sum_{A outside} (Z_A - q_A)           !
+!                                                                     !
+! and n_k falls short of N by the overlap density of every bond the   !
+! boundary cuts: an element P_ab S_ab with a inside and b outside is  !
+! in neither part. Measured on gly6: -0.86 e per fragment at DNCRB=4, !
+! -0.23 e with a 6 A outer buffer, and on its own enough to explain   !
+! the whole MMEMBED energy error, since every electron of the         !
+! fragment sees that unscreened charge at long range.                 !
+!                                                                     !
+! The missing charge qcomp = n_k - N is placed as point charges at    !
+! the midpoints of the cut bonds, split by each bond's overlap        !
+! population 2 sum_{mu in a, nu in b} P S (negative populations       !
+! weighted zero; equal split if none is positive). The total is       !
+! conserved exactly, so every fragment's environment holds N          !
+! electrons. Recomputed from the density every cycle.                 !
+!                                                                     !
+! The potential is accumulated into the LOWER triangle of the global  !
+! scratch o over the fragment's own shell pairs, through attrashell's !
+! external-charge path with natom temporarily zero so the atoms are   !
+! not revisited. Existing external charges are saved and restored.    !
+!                                                                     !
+! insub is natom scratch, all .false. on entry and on return.         !
+!_____________________________________________________________________!
+
+subroutine mm_embed_comp_potential(itt, nat, insub, sumzq, qcomp, ncomp, ierr)
+   use quick_basis_module, only: quick_basis
+   use quick_calculated_module, only: quick_qm_struct
+   use quick_molspec_module, only: quick_molspec, xyz, natom
+   use quick_divcon_module, only: dcsub, dcsubn, kshells, kshellf
+   use quick_mm_embed_module, only: mm_atom_chg, mm_bond_count, mm_bond_at
+   use quick_oei_module, only: attrashell
+   implicit none
+
+   integer, intent(in) :: itt, nat
+   logical, intent(inout) :: insub(nat)
+   double precision, intent(in) :: sumzq
+   double precision, intent(out) :: qcomp
+   integer, intent(out) :: ncomp
+   integer, intent(inout) :: ierr
+
+   integer :: jx, jx2, a, b, ib, mu, nu, nmax, nsh, i, iish, jjsh, natsave, nextsave, ialloc
+   double precision :: nin, nout, p, wsum
+   double precision, allocatable :: cxyz(:,:), cw(:), xsave(:,:), qsave(:)
+   integer, allocatable :: shl(:)
+   logical :: hadext
+
+   qcomp = 0.0d0
+   ncomp = 0
+
+   do jx = 1, dcsubn(itt)
+      insub(dcsub(itt,jx)) = .true.
+   enddo
+
+   ! Electrons represented: intra-subsystem density plus outside charges.
+   nin = 0.0d0
+   nout = sumzq
+   nmax = 0
+   nsh = 0
+   do jx = 1, dcsubn(itt)
+      a = dcsub(itt,jx)
+      nout = nout - (dble(quick_molspec%iattype(a)) - mm_atom_chg(a))
+      nmax = nmax + mm_bond_count(a)
+      nsh = nsh + kshellf(a) - kshells(a) + 1
+      do mu = quick_basis%first_basis_function(a), quick_basis%last_basis_function(a)
+         do jx2 = 1, dcsubn(itt)
+            b = dcsub(itt,jx2)
+            do nu = quick_basis%first_basis_function(b), quick_basis%last_basis_function(b)
+               nin = nin + quick_qm_struct%dense(mu,nu) * quick_qm_struct%s(mu,nu)
+            enddo
+         enddo
+      enddo
+   enddo
+   qcomp = nin + nout - dble(quick_molspec%nelec)
+
+   allocate(cxyz(3,max(nmax,1)), cw(max(nmax,1)), shl(max(nsh,1)), stat=ialloc)
+   if (ialloc /= 0) then
+      ierr = 34
+      goto 900
+   endif
+
+   ! Cut bonds: inside atom a, outside partner b.
+   do jx = 1, dcsubn(itt)
+      a = dcsub(itt,jx)
+      do ib = 1, mm_bond_count(a)
+         b = mm_bond_at(a,ib)
+         if (insub(b)) cycle
+         p = 0.0d0
+         do mu = quick_basis%first_basis_function(a), quick_basis%last_basis_function(a)
+            do nu = quick_basis%first_basis_function(b), quick_basis%last_basis_function(b)
+               p = p + quick_qm_struct%dense(mu,nu) * quick_qm_struct%s(mu,nu)
+            enddo
+         enddo
+         ncomp = ncomp + 1
+         cxyz(1:3,ncomp) = 0.5d0 * (xyz(1:3,a) + xyz(1:3,b))
+         cw(ncomp) = max(2.0d0*p, 0.0d0)
+      enddo
+   enddo
+   if (ncomp .eq. 0) goto 800
+
+   wsum = sum(cw(1:ncomp))
+   if (wsum .le. 1.0d-8) then
+      cw(1:ncomp) = 1.0d0
+      wsum = dble(ncomp)
+   endif
+   cw(1:ncomp) = qcomp * cw(1:ncomp) / wsum
+
+   ! Install the compensation charges as the only external charges.
+   nextsave = quick_molspec%nextatom
+   hadext = allocated(quick_molspec%extxyz)
+   if (hadext) then
+      call move_alloc(quick_molspec%extxyz, xsave)
+      call move_alloc(quick_molspec%extchg, qsave)
+   endif
+   allocate(quick_molspec%extxyz(3,ncomp), quick_molspec%extchg(ncomp), stat=ialloc)
+   if (ialloc /= 0) then
+      ierr = 34
+   else
+      quick_molspec%extxyz(1:3,1:ncomp) = cxyz(1:3,1:ncomp)
+      quick_molspec%extchg(1:ncomp) = cw(1:ncomp)
+      quick_molspec%nextatom = ncomp
+      natsave = natom
+      natom = 0
+
+      ! The fragment's shells in ascending global order (dcsub is sorted),
+      ! so iish <= jjsh matches the global pass that fills the lower triangle.
+      nsh = 0
+      do jx = 1, dcsubn(itt)
+         a = dcsub(itt,jx)
+         do iish = kshells(a), kshellf(a)
+            nsh = nsh + 1
+            shl(nsh) = iish
+         enddo
+      enddo
+      do i = 1, nsh
+         do jx2 = i, nsh
+            iish = shl(i)
+            jjsh = shl(jx2)
+            call attrashell(iish, jjsh)
+         enddo
+      enddo
+
+      natom = natsave
+      quick_molspec%nextatom = nextsave
+      deallocate(quick_molspec%extxyz, quick_molspec%extchg)
+   endif
+   if (hadext) then
+      call move_alloc(xsave, quick_molspec%extxyz)
+      call move_alloc(qsave, quick_molspec%extchg)
+   endif
+
+800 continue
+   deallocate(cxyz, cw, shl)
+900 continue
+   do jx = 1, dcsubn(itt)
+      insub(dcsub(itt,jx)) = .false.
+   enddo
+
+end subroutine mm_embed_comp_potential
 
 
 !---------------------------------------------------------------------!

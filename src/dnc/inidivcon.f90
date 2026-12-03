@@ -895,7 +895,7 @@ subroutine inidivcon(natomsaved)
      ! the boundary charges to delete. Built once, here, because mm_embed_free
      ! deliberately does not release them.
      if (quick_method%bondcomplete .or. quick_method%mmannih .gt. 0 .or. &
-         quick_method%dnccap) then
+         quick_method%dnccap .or. quick_method%mmcomp) then
         ! mm_embed_build_bonds takes ierr as intent(inout) and writes it only
         ! on failure, so it must start at zero.
         mmierr = 0

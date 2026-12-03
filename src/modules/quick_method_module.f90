@@ -153,6 +153,13 @@ module quick_method_module
         ! RC scheme rather than Z1/Z2/Z3. Measuring both separates "the
         ! monopole was too close" from "the total field was wrong".
         logical :: mmredist = .false.
+        ! MMCOMP: per-fragment electron-count compensation at the cut bonds.
+        ! Each fragment's environment model (intra-subsystem two-electron
+        ! term + outside point charges) misses the overlap density of every
+        ! bond its boundary cuts. Each SCF cycle the missing charge is
+        ! measured from the current density and placed as point charges at
+        ! the cut-bond midpoints, split by each bond's overlap population.
+        logical :: mmcomp = .false.
         ! DNCCAP: place a hydrogen on every covalent bond that crosses a DnC
         ! subsystem boundary. Route (a) of the MMEMBED accuracy plan. At this
         ! step the caps are geometry only -- built, counted and reported, with
@@ -367,6 +374,7 @@ module quick_method_module
             call MPI_BCAST(self%mmcutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmannih,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmredist,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmcomp,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dnccap,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dnccapop,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dnccapz,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
@@ -569,6 +577,9 @@ module quick_method_module
                               self%mmannih, self%mmannih
                     endif
                     write(io,'("      THIS IS A DIAGNOSTIC: see AI_Checkpoint/06_CAPPING_OPTION.md ")')
+                endif
+                if (self%mmcomp) then
+                    write(io,'("      CUT-BOND COMPENSATION = ON (MMCOMP): missing electrons placed at cut-bond midpoints, per cycle ")')
                 endif
                 write(io,'("      DELTA DENSITY ACCELERATION = DISABLED (required by MMEMBED) ")')
                 if (self%mmnotrunc) then
@@ -827,6 +838,7 @@ module quick_method_module
                 call read(keywd,'MMANNIH', self%mmannih)
             endif
             if (found_keyword(keyWD,'MMREDIST')) self%mmredist=.true.
+            if (found_keyword(keyWD,'MMCOMP'))   self%mmcomp=.true.
             if (found_keyword(keyWD,'DNCCAP'))   self%dnccap=.true.
             ! DNCCAPOP implies DNCCAP: caps in the operator are meaningless
             ! without caps, and found_keyword is a bounded token match, so
@@ -1345,6 +1357,7 @@ module quick_method_module
             self%mmcutoff = 0.0d0      ! no distance cutoff on the MM charges
             self%mmannih = 0           ! no charge annihilation at the cut
             self%mmredist = .false.    ! delete rather than redistribute
+            self%mmcomp = .false.      ! no cut-bond electron-count compensation
             self%dnccap = .false.      ! no subsystem cap hydrogens
             self%dnccapop = .false.    ! caps stay out of the operator (step 4a)
             self%dnccapz = 1.0d0       ! a cap hydrogen is a real hydrogen
@@ -1542,6 +1555,24 @@ module quick_method_module
             if (self%mmredist .and. self%mmannih .le. 0) then
                 call PrtWrn(io,"MMREDIST HAS NOTHING TO REDISTRIBUTE WITHOUT MMANNIH AND IS IGNORED")
                 self%mmredist = .false.
+            endif
+
+            ! MMCOMP compensates the cut-bond density the fragment-local
+            ! two-electron term drops. Without MMEMBED nothing is dropped; under
+            ! MMNOTRUNC the two-electron term is not truncated, so compensating
+            ! would count that density twice; and the DNCCAP fragment-basis
+            ! operator build does not carry the compensation potential.
+            if (self%mmcomp .and. .not.self%mmembed) then
+                call PrtWrn(io,"MMCOMP ONLY APPLIES UNDER MMEMBED AND IS IGNORED WITHOUT IT")
+                self%mmcomp = .false.
+            endif
+            if (self%mmcomp .and. self%mmnotrunc) then
+                call PrtWrn(io,"MMCOMP WOULD DOUBLE COUNT THE CUT-BOND DENSITY UNDER MMNOTRUNC AND IS IGNORED")
+                self%mmcomp = .false.
+            endif
+            if (self%mmcomp .and. self%dnccap) then
+                call PrtWrn(io,"MMCOMP IS NOT IMPLEMENTED ON THE DNCCAP FRAGMENT-BASIS PATH AND IS IGNORED")
+                self%mmcomp = .false.
             endif
 
             ! MMPAIR and MMCUTOFF: both pair-boundary variants were implemented,
