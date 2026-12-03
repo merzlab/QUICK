@@ -107,6 +107,15 @@ subroutine mm_embed_hcore_delta(io, ierr)
    ! Taken through exactly the same path as every fragment below, so the
    ! comparison isolates the charge substitution and nothing else.
    !-----------------------------------------------------------------
+   ! attrashell fills the LOWER triangle only -- get1e mirrors it with
+   ! copySym immediately afterwards, and so must every other consumer. Without
+   ! the mirror the stored dH_k would carry the correction on one triangle and
+   ! zero on the other, which is not a Hamiltonian of anything. It survived
+   ! until now only because every consumer rebuilds the upper triangle from
+   ! the lower one before using the operator, so the zeros were discarded
+   ! before they could do harm -- but they also made the measurement below
+   ! understate dH_k, and they make any element-by-element check against a
+   ! symmetric build fail for a reason that has nothing to do with the check.
    call cpu_time(t0)
    quick_qm_struct%o = 0.0d0
    do iish = 1, jshell
@@ -114,6 +123,7 @@ subroutine mm_embed_hcore_delta(io, ierr)
          call attrashell(iish, jjsh)
       enddo
    enddo
+   call copySym(quick_qm_struct%o, nbasis)
    href = quick_qm_struct%o
 
    dmax_all = 0.0d0
@@ -176,6 +186,7 @@ subroutine mm_embed_hcore_delta(io, ierr)
             call attrashell(iish, jjsh)
          enddo
       enddo
+      call copySym(quick_qm_struct%o, nbasis)
 
       ! Compare over this fragment's own block only: elements outside it are
       ! never read for this fragment, so including them would overstate the

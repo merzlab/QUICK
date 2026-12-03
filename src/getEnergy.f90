@@ -20,7 +20,7 @@ subroutine getEnergy(isGuess, ierr)
    use quick_scf_module, only: scf
    use quick_uscf_module, only: uscf
    use quick_overlap_module, only: fullx
-   use quick_mm_embed_module, only: dnc_check_frag_overlap
+   use quick_mm_embed_module, only: dnc_check_frag_overlap, dnc_fill_capped_overlap
    use quick_dftd3_module, only: calculateDFTD3
    use quick_exception_module, only: RaiseException
 
@@ -169,18 +169,32 @@ subroutine getEnergy(isGuess, ierr)
          endif
 
          call DivideS
-         call DivideX
 
          ! DNCCAP step 3: check each capped fragment's overlap matrix. Placed
          ! here, not in inidivcon, because it compares against SMatrixDCSub,
          ! which DivideS has only just filled from the global overlap matrix.
-         ! The check that matters most is conditioning: DivideX above forms
+         ! The check that matters most is conditioning: DivideX below forms
          ! Sminhalf as eigenvalue**(-0.5) with no screening, so a near-singular
          ! capped fragment would yield a huge or NaN X_k rather than an error.
+         !
+         ! It must also run BEFORE dnc_fill_capped_overlap below. The real
+         ! block of the capped overlap is checked against SMatrixDCSub, so
+         ! once SMatrixDCSub has been overwritten with the capped overlap the
+         ! comparison is against itself and proves nothing.
          if (quick_method%dnccap) then
             call dnc_check_frag_overlap(iOutFile, ierr)
             if (ierr /= 0) return
          endif
+
+         ! DNCCAPOP step 4b: put the capped overlap into SMatrixDCSub, so that
+         ! DivideX orthogonalises the full capped index space rather than the
+         ! real block alone.
+         if (quick_method%dnccapop) then
+            call dnc_fill_capped_overlap(iOutFile, ierr)
+            if (ierr /= 0) return
+         endif
+
+         call DivideX
 
          call PDCDivided
          if (quick_method%UNRST) then

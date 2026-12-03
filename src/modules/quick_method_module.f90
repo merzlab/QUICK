@@ -159,6 +159,23 @@ module quick_method_module
         ! no basis functions and so no effect on any energy. Works with or
         ! without MMEMBED, so the placement can be inspected against plain DnC.
         logical :: dnccap = .false.
+        ! DNCCAPOP: let the cap functions into the fragment operator, overlap,
+        ! orthogonalisation and diagonalization -- route (a) step 4b. DNCCAP
+        ! alone stops at step 4a, where the caps exist as geometry and basis
+        ! and each fragment operator is built in the fragment's own basis, but
+        ! the cap block is dropped before the operator is stored. Keeping the
+        ! two keywords apart is what keeps step 4a's equivalence gate runnable:
+        ! with DNCCAP alone the per-fragment build must reproduce the
+        ! global-index MMSUBSYS build bit for bit, and that check is the only
+        ! proof the fragment-basis machinery is right. Requires DNCCAP.
+        logical :: dnccapop = .false.
+        ! DNCCAPZ: nuclear charge of a cap hydrogen. 1.0 is a real hydrogen.
+        ! 0.0 makes the caps ghost atoms -- their basis functions are present
+        ! but they carry no nucleus -- which separates "the cap basis extended
+        ! the fragment" from "the cap nucleus leaked into the energy". The cap
+        ! still contributes its basis functions and whatever electrons the
+        ! shared Fermi level puts in them either way.
+        double precision :: dnccapz = 1.0d0
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
@@ -351,6 +368,8 @@ module quick_method_module
             call MPI_BCAST(self%mmannih,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmredist,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dnccap,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%dnccapop,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%dnccapz,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmnotrunc,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%bondcomplete,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
@@ -809,6 +828,19 @@ module quick_method_module
             endif
             if (found_keyword(keyWD,'MMREDIST')) self%mmredist=.true.
             if (found_keyword(keyWD,'DNCCAP'))   self%dnccap=.true.
+            ! DNCCAPOP implies DNCCAP: caps in the operator are meaningless
+            ! without caps, and found_keyword is a bounded token match, so
+            ! 'DNCCAPOP' does not fire the 'DNCCAP' test above.
+            ! Guarded on index(), not found_keyword: found_keyword matches a
+            ! bare token and never fires on 'DNCCAPZ=0.0', while the integer
+            ! and real readers abort if asked for a keyword that is absent.
+            if (index(keywd,'DNCCAPZ') /= 0) then
+                call read(keywd,'DNCCAPZ', self%dnccapz)
+            endif
+            if (found_keyword(keyWD,'DNCCAPOP')) then
+                self%dnccapop = .true.
+                self%dnccap   = .true.
+            endif
 
             if (found_keyword(keyWD,'MMNOTRUNC')) self%mmnotrunc=.true.
             if (found_keyword(keyWD,'BONDCOMPLETE')) self%bondcomplete=.true.
@@ -1311,6 +1343,8 @@ module quick_method_module
             self%mmannih = 0           ! no charge annihilation at the cut
             self%mmredist = .false.    ! delete rather than redistribute
             self%dnccap = .false.      ! no subsystem cap hydrogens
+            self%dnccapop = .false.    ! caps stay out of the operator (step 4a)
+            self%dnccapz = 1.0d0       ! a cap hydrogen is a real hydrogen
             self%mmnotrunc = .false.   ! restrict the 2e term to each fragment
             self%bondcomplete = .false.! extend subsystems by one covalent shell
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
@@ -1481,6 +1515,13 @@ module quick_method_module
             if (self%dnccap .and. .not.self%DivCon) then
                 call PrtWrn(io,"DNCCAP ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
                 self%dnccap = .false.
+            endif
+
+            ! DNCCAPOP puts the cap functions into the fragment operator and
+            ! diagonalization. Without DNCCAP there are no caps to put there.
+            if (self%dnccapop .and. .not.self%dnccap) then
+                call PrtWrn(io,"DNCCAPOP NEEDS DNCCAP TO HAVE ANY CAPS TO WORK WITH AND IS IGNORED WITHOUT IT")
+                self%dnccapop = .false.
             endif
 
             if (self%mmannih .gt. 0 .and. .not.self%mmembed) then

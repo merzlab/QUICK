@@ -64,7 +64,8 @@ module quick_mm_embed_module
    public :: dnc_cap_ref_at
    public :: dnc_frag_basis_enter, dnc_frag_basis_exit, dnc_check_frag_basis
    public :: dnc_frag_overlap, dnc_check_frag_overlap
-   public :: dnc_cap_in_operator
+   public :: dnc_frag_hcore, dnc_fill_capped_overlap, dnc_report_cap_electrons
+   public :: dnc_cap_in_operator, dnc_cap_z
    public :: mm_bond_count, mm_bond_at
    public :: mm_embed_build_pairmap, mm_pair_set_charges, mm_pair_restore_charges
    public :: mm_pair_common_frag, mm_quartet_shares_frag, mm_pair_active
@@ -164,6 +165,17 @@ module quick_mm_embed_module
    ! for bit. Turning this on is step 4b, after which there is no reference
    ! to compare against, because the number IS the measurement.
    logical :: dnc_cap_in_operator = .false.
+
+   ! Nuclear charge carried by a cap hydrogen (DNCCAPZ). 1.0 is a real
+   ! hydrogen; 0.0 makes the caps ghost atoms, basis functions with no
+   ! nucleus. Mirrored from quick_method in inidivcon.
+   double precision :: dnc_cap_z = 1.0d0
+
+   ! Step 4b scratch for dnc_frag_hcore: the outside-atom MM charge list it
+   ! hands to attrashell as external point charges. Allocated once at g_natom
+   ! and reused, because it is rebuilt for every fragment of every SCF cycle.
+   logical, allocatable, private :: h_inside(:)
+   double precision, allocatable, private :: h_extxyz(:,:), h_extchg(:)
 
    !--------------------------------------------------------------------!
    ! ROUTE (a) step 2c: the saved GLOBAL basis.                         !
@@ -2011,6 +2023,14 @@ contains
       do a = 1, natom
          quick_molspec%iattype(a) = dnc_sub_z(itt,a)
          quick_molspec%chg(a)     = dble(dnc_sub_z(itt,a))
+         ! DNCCAPZ: the cap nuclear charge, default 1.0. iattype keeps its
+         ! hydrogen value because that is what selects the basis; only the
+         ! charge seen by the attraction integrals changes. DNCCAPZ=0 makes
+         ! the caps GHOST atoms -- basis functions at the bond direction with
+         ! no nucleus -- which is the discriminating experiment for where a
+         ! capped energy shift comes from. The caps are the atoms after the
+         ! real ones, hence the index test.
+         if (a .gt. dcsubn(itt)) quick_molspec%chg(a) = dnc_cap_z
          xyz(1:3,a)               = dnc_sub_xyz(1:3,a,itt)
          nel = nel + dnc_sub_z(itt,a)
       enddo
@@ -2285,6 +2305,327 @@ contains
       enddo
 
    end subroutine dnc_frag_overlap
+
+
+   !--------------------------------------------------------------------!
+   ! One-electron Hamiltonian of fragment itt over its FULL capped      !
+   ! index space, under MM embedding. ROUTE (a), STEP 4b.                !
+   !                                                                    !
+   !   H_k = T + sum_{i in k, caps included} (-Z_i) V_i                  !
+   !           + sum_{i not in k} (-q_i) V_i                            !
+   !                                                                    !
+   ! WHY THIS CANNOT BE A GATHER                                         !
+   !                                                                    !
+   ! Step 4a took H_k as the global Hcore plus dH_k from OneDCSub, both  !
+   ! of which live at global basis indices. A cap function has no global !
+   ! index, so its rows and columns of H_k do not exist anywhere to be   !
+   ! gathered. They have to be computed, and the only place they can be  !
+   ! computed is the fragment's own basis -- which is exactly where this !
+   ! routine runs.                                                       !
+   !                                                                    !
+   ! HOW THE EMBEDDING FIELD GETS IN                                     !
+   !                                                                    !
+   ! Once the fragment basis is installed, natom is the fragment's own   !
+   ! atom count, so attrashell's loop over nuclei covers the fragment's  !
+   ! real atoms AND its caps, at their true nuclear charges. The atoms   !
+   ! outside the fragment are not in that list at all, and they go in as !
+   ! QUICK's ordinary external point charges: attrashell already loops   !
+   ! to natom + quick_molspec%nextatom and reads extxyz/extchg past      !
+   ! natom. No new integral code, and the MM sites enter through the     !
+   ! same path an AMBER QM/MM run would use -- which is where this has   !
+   ! to end up anyway.                                                   !
+   !                                                                    !
+   ! nextatom is set and restored inside this routine, because the       !
+   ! nuclear repulsion in getEnergy reads it to decide what to sum over. !
+   !                                                                    !
+   ! bare_caps (default .false.) zeroes the CAP nuclear charges for the  !
+   ! pass, leaving their basis functions in place. It exists for the     !
+   ! gate: a cap's basis functions cannot touch the real block of a      !
+   ! one-electron matrix -- only its nuclear charge can -- so with the   !
+   ! cap charges off, the real block of this build is exactly the        !
+   ! gathered oneElecO + dH_k, and the two can be compared element by    !
+   ! element. Without it the comparison would be between a capped and an !
+   ! uncapped Hamiltonian and would simply measure the cap attraction.   !
+   !                                                                    !
+   ! Preconditions: the fragment basis is installed (dnc_frag_basis_enter!
+   ! has run and nbasis is the fragment's dimension), n equals nbasis,   !
+   ! and quick_qm_struct%o may be used as scratch -- the caller restores !
+   ! it. kineticO ASSIGNS the lower triangle and attrashell ACCUMULATES  !
+   ! into it, so the order below is the same as get1e's and the zeroing  !
+   ! in between is not optional.                                         !
+   !--------------------------------------------------------------------!
+   subroutine dnc_frag_hcore(hfrag, n, itt, ierr, bare_caps)
+      use quick_basis_module, only: nbasis, jshell
+      use quick_calculated_module, only: quick_qm_struct
+      use quick_molspec_module, only: quick_molspec, natom
+      use quick_oei_module, only: kineticO, attrashell
+      use quick_divcon_module, only: np, dcsub, dcsubn
+      implicit none
+      integer, intent(in) :: n, itt
+      logical, intent(in), optional :: bare_caps
+      ! Assumed shape, and intent(inout) rather than out: the caller passes an
+      ! NNmax by NNmax scratch array and only its top-left n by n block is
+      ! written, so an explicit-shape (n,n) dummy would reinterpret the
+      ! storage and intent(out) would make the rest formally undefined.
+      double precision, intent(inout) :: hfrag(:,:)
+      integer, intent(inout) :: ierr
+
+      integer :: iat, jtt, nout, ibas, iish, jjsh, i, j, nextsave, ialloc
+      logical :: bare
+
+      bare = .false.
+      if (present(bare_caps)) bare = bare_caps
+
+      if (.not.dnc_in_frag) then
+         ierr = 59
+         return
+      endif
+      if (n .ne. nbasis) then
+         ierr = 59
+         return
+      endif
+      if (size(hfrag,1) .lt. n .or. size(hfrag,2) .lt. n) then
+         ierr = 59
+         return
+      endif
+      if (itt .lt. 1 .or. itt .gt. np) then
+         ierr = 59
+         return
+      endif
+      if (.not.allocated(mm_atom_chg)) then
+         ierr = 52
+         return
+      endif
+
+      !--------------------------------------------------------------
+      ! Which global atoms are outside this fragment. mm_qm_mask is
+      ! deliberately not reused: it is filled per fragment by whoever
+      ! called it last, and this routine must not depend on that
+      ! ordering. dcsub is the definition of the QM region (see
+      ! mm_embed_qm_mask) and it is untouched by the basis swap.
+      !--------------------------------------------------------------
+      if (.not.allocated(h_inside)) then
+         allocate(h_inside(g_natom), h_extxyz(3,g_natom), h_extchg(g_natom), &
+                  stat=ialloc)
+         if (ialloc /= 0) then
+            ierr = 34
+            return
+         endif
+      endif
+
+      h_inside = .false.
+      do jtt = 1, dcsubn(itt)
+         h_inside(dcsub(itt,jtt)) = .true.
+      enddo
+
+      nout = 0
+      do iat = 1, g_natom
+         if (.not.h_inside(iat)) then
+            nout = nout + 1
+            h_extxyz(1:3,nout) = g_xyz(1:3,iat)
+            h_extchg(nout)     = mm_atom_chg(iat)
+         endif
+      enddo
+
+      !--------------------------------------------------------------
+      ! Hand the outside atoms to attrashell as external charges.
+      !--------------------------------------------------------------
+      if (.not.allocated(quick_molspec%extxyz)) allocate(quick_molspec%extxyz(3,g_natom))
+      if (.not.allocated(quick_molspec%extchg)) allocate(quick_molspec%extchg(g_natom))
+      if (size(quick_molspec%extchg) .lt. nout .or. &
+          size(quick_molspec%extxyz,2) .lt. nout) then
+         ierr = 59
+         return
+      endif
+      nextsave = quick_molspec%nextatom
+      quick_molspec%extxyz(1:3,1:nout) = h_extxyz(1:3,1:nout)
+      quick_molspec%extchg(1:nout)     = h_extchg(1:nout)
+      quick_molspec%nextatom           = nout
+
+      ! Gate mode: switch the cap nuclei off. The caps are the atoms after
+      ! the real ones in dnc_sub_*, and their charges are restored from the
+      ! same table afterwards, so no save array is needed.
+      if (bare) then
+         do iat = dcsubn(itt)+1, natom
+            quick_molspec%chg(iat) = 0.0d0
+         enddo
+      endif
+
+      !--------------------------------------------------------------
+      ! Kinetic, then attraction, into the lower triangle of o.
+      !--------------------------------------------------------------
+      do i = 1, n
+         do j = 1, n
+            quick_qm_struct%o(j,i) = 0.0d0
+         enddo
+      enddo
+
+      do ibas = 1, n
+         call kineticO(ibas)
+      enddo
+
+      do iish = 1, jshell
+         do jjsh = iish, jshell
+            call attrashell(iish, jjsh)
+         enddo
+      enddo
+
+      quick_molspec%nextatom = nextsave
+      if (bare) then
+         do iat = dcsubn(itt)+1, natom
+            quick_molspec%chg(iat) = dnc_cap_z
+         enddo
+      endif
+
+      !--------------------------------------------------------------
+      ! Mirror out. copySym cannot be used: it needs a contiguous n by
+      ! n array and o is the global array's top-left block.
+      !--------------------------------------------------------------
+      do i = 1, n
+         do j = i, n
+            hfrag(j,i) = quick_qm_struct%o(j,i)
+            hfrag(i,j) = quick_qm_struct%o(j,i)
+         enddo
+      enddo
+
+   end subroutine dnc_frag_hcore
+
+
+   !--------------------------------------------------------------------!
+   ! Overwrite SMatrixDCSub with the CAPPED per-fragment overlap.        !
+   ! ROUTE (a), STEP 4b.                                                 !
+   !                                                                    !
+   ! divideS fills each fragment's block by slicing the global overlap   !
+   ! matrix, which can only ever reach the real functions. The capped    !
+   ! block is what divideX then has to orthogonalise, so it has to be    !
+   ! put there before divideX runs.                                      !
+   !                                                                    !
+   ! The real sub-block is overwritten too, not merged. That is safe     !
+   ! because step 3 measures the two against each other every run and    !
+   ! refuses to continue unless they agree to 1e-12 -- see               !
+   ! dnc_check_frag_overlap. Overwriting the whole block rather than     !
+   ! only the cap rows keeps one definition of the fragment overlap      !
+   ! instead of a seam between two.                                      !
+   !--------------------------------------------------------------------!
+   subroutine dnc_fill_capped_overlap(io, ierr)
+      use quick_divcon_module, only: np, SMatrixDCSub
+      implicit none
+      integer, intent(in) :: io
+      integer, intent(inout) :: ierr
+
+      integer :: itt, n, ialloc
+      double precision, allocatable :: sfrag(:,:)
+
+      if (.not.allocated(ndcbas)) then
+         ierr = 59
+         return
+      endif
+
+      do itt = 1, np
+         n = ndcbas(itt)
+         allocate(sfrag(n,n), stat=ialloc)
+         if (ialloc /= 0) then
+            ierr = 34
+            return
+         endif
+
+         call dnc_frag_basis_enter(itt, io, ierr)
+         if (ierr /= 0) return
+         call dnc_frag_overlap(sfrag, n, ierr)
+         if (ierr /= 0) return
+         call dnc_frag_basis_exit(ierr)
+         if (ierr /= 0) return
+
+         SMatrixDCSub(itt,1:n,1:n) = sfrag(1:n,1:n)
+         deallocate(sfrag)
+      enddo
+
+      write(io,'(a)')
+      write(io,'(" DNCCAPOP: SMatrixDCSub now holds the capped per-fragment overlap,")')
+      write(io,'(" so divideX orthogonalises the full capped index space.")')
+
+   end subroutine dnc_fill_capped_overlap
+
+
+   !--------------------------------------------------------------------!
+   ! How many electrons the caps are holding. ROUTE (a), STEP 4b.        !
+   !                                                                    !
+   ! Nothing in this method constrains that number. The Fermi level is   !
+   ! fixed by the condition that the REAL-atom density holds the real    !
+   ! molecule's electrons (the gather into the global density reaches    !
+   ! real functions only, so Tr(P S) over the global basis never sees a  !
+   ! cap), and the cap orbitals are then occupied by whatever that same  !
+   ! Fermi level implies. A cap hydrogen brings one nucleus, so it ought !
+   ! to be holding about one electron; if it is holding a fifth of one,  !
+   ! or two, the dangling bond is not terminated and the capped answer    !
+   ! will be worse than the uncapped one for a reason that has nothing   !
+   ! to do with capping as an idea.                                       !
+   !                                                                    !
+   ! Measured as the cap part of Tr(P_k S_k) for each fragment, counting !
+   ! the cap-real cross terms once (they belong half to each side, and   !
+   ! summing the full cap row and column double counts them):            !
+   !                                                                    !
+   !   N_cap(k) = sum_{u in cap} sum_v P_k(u,v) S_k(u,v)                 !
+   !                                                                    !
+   ! which is the Mulliken population of the cap functions in the        !
+   ! fragment's own density. SMatrixDCSub holds the CAPPED overlap under !
+   ! DNCCAPOP, so this is well defined.                                  !
+   !--------------------------------------------------------------------!
+   subroutine dnc_report_cap_electrons(io)
+      use quick_divcon_module, only: np, nbasisdc, PDCSub, SMatrixDCSub
+      implicit none
+      integer, intent(in) :: io
+
+      integer :: itt, i, j, n, nr, ncap, ncapfn_tot
+      double precision :: pcap, ptot, pmin, pmax, perat_min, perat_max
+
+      if (.not.allocated(ndcbas) .or. .not.allocated(dnc_cap_n)) return
+
+      ptot = 0.0d0
+      pmin = huge(1.0d0)
+      pmax = -huge(1.0d0)
+      perat_min = huge(1.0d0)
+      perat_max = -huge(1.0d0)
+      ncapfn_tot = 0
+
+      do itt = 1, np
+         n  = ndcbas(itt)
+         nr = nbasisdc(itt)
+         ncap = dnc_cap_n(itt)
+         if (ncap .le. 0) cycle
+
+         pcap = 0.0d0
+         do i = nr+1, n
+            do j = 1, n
+               pcap = pcap + PDCSub(itt,i,j)*SMatrixDCSub(itt,i,j)
+            enddo
+         enddo
+
+         ptot = ptot + pcap
+         pmin = min(pmin, pcap)
+         pmax = max(pmax, pcap)
+         perat_min = min(perat_min, pcap/dble(ncap))
+         perat_max = max(perat_max, pcap/dble(ncap))
+         ncapfn_tot = ncapfn_tot + ncap
+      enddo
+
+      if (ncapfn_tot .le. 0) return
+
+      write(io,'(a)')
+      write(io,'(" ======= DnC CAP ELECTRON POPULATION (step 4b) =======")')
+      write(io,'("  cap hydrogens over all fragments  = ",i0)') ncapfn_tot
+      write(io,'("  total cap population              = ",f16.8)') ptot
+      write(io,'("  per cap hydrogen, mean            = ",f16.8)') ptot/dble(ncapfn_tot)
+      write(io,'("  per cap hydrogen, range           = ",f12.6," to ",f12.6)') &
+         perat_min, perat_max
+      write(io,'("  per fragment, range               = ",f12.6," to ",f12.6)') &
+         pmin, pmax
+      write(io,'("  Nothing constrains this number: the Fermi level is set by the REAL-atom")')
+      write(io,'("  electron count and the caps take whatever it gives them. One electron")')
+      write(io,'("  per cap is what a terminated bond wants.")')
+      write(io,'(" =====================================================")')
+
+   end subroutine dnc_report_cap_electrons
 
 
    !--------------------------------------------------------------------!

@@ -57,6 +57,7 @@ subroutine inidivcon(natomsaved)
                                    mm_embed_check_order, mm_embed_build_bonds, &
                                    dnc_build_caps, dnc_build_cap_basis_map, &
                                    dnc_build_submols, dnc_check_frag_basis, &
+                                   dnc_cap_in_operator, dnc_cap_z, &
                                    mm_bond_count, mm_bond_at, &
                                    mm_embed_build_pairmap, mm_pair_active, &
                                    mm_embed_build_distmap, mm_dist_active
@@ -950,6 +951,14 @@ subroutine inidivcon(natomsaved)
      ! been computed from the final partition and the allocations have not
      ! happened yet.
      if (quick_method%dnccap) then
+        ! Route (a) step 4b switch. Mirrored into the module from the keyword
+        ! here, once, so the operator build has one flag to read and does not
+        ! have to reach for quick_method in the inner loop.
+        dnc_cap_in_operator = quick_method%dnccapop
+        dnc_cap_z           = quick_method%dnccapz
+        if (quick_method%dnccapz .ne. 1.0d0) &
+           write(iOutFile,'(" DNCCAP: cap nuclear charge set to ",f10.6, &
+              &" (1.0 is a real hydrogen; 0.0 is a ghost atom)")') quick_method%dnccapz
         mmierr = 0
         call dnc_build_cap_basis_map(iOutFile, mmierr)
         if (mmierr /= 0) then
@@ -1054,6 +1063,14 @@ subroutine inidivcon(natomsaved)
   allocate(evaldcsub(np,NNmax))
   allocate(codcsub(NNmax,NNmax,np))
   allocate(codcsubtran(NNmax,NNmax,np))
+
+  ! Zero the per-fragment density. The plain path overwrites every element it
+  ! ever reads before reading it, so this changes nothing there. Under
+  ! DNCCAPOP it matters: the first operator build runs before the first Fermi
+  ! search, and it reads the cap block of PDCSub for the cap rows and columns
+  ! of its density. Without this that first read is of uninitialised memory.
+  Pdcsub = 0.0d0
+  Pdcsubtran = 0.0d0
 
    if (quick_method%UNRST) then
       allocate(evalbdcsub(np,NNmax))
@@ -1617,12 +1634,14 @@ subroutine divideX
                                  ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp
   use quick_basis_module, only: nbasis
   use quick_scratch_module, only: quick_scratch
+  use quick_method_module, only: quick_method
+  use quick_mm_embed_module, only: ndcbas
   implicit none
 
   ! Former implicit locals, declared explicitly with no change to their
   ! original implicit types. "sum" shadows the SUM intrinsic within this
   ! scope, exactly as it did implicitly before.
-  integer :: nbasissave, itt, iixiao, jjxiao, i, j, k
+  integer :: nbasissave, itt, iixiao, jjxiao, i, j, k, nk
   double precision :: sum
   double precision :: Sminhalf(nbasis), &
        V(3,nbasis)
@@ -1637,15 +1656,25 @@ subroutine divideX
 
   do Itt=1,np
 
-     ! XIAO HE reconsider              
+     ! XIAO HE reconsider
 
-     nbasis=nbasisdc(itt)
+     ! DNCCAPOP (route (a) step 4b): orthogonalise the fragment's FULL capped
+     ! index space. SMatrixDCSub holds the capped overlap by then
+     ! (dnc_fill_capped_overlap, called from getEnergy just above), and every
+     ! per-fragment array here is sized by NNmax, which step 2 raised to
+     ! ndcbas_max. Without DNCCAPOP this is nbasisdc(itt) and nothing changes.
+     if (quick_method%dnccapop) then
+        nk = ndcbas(itt)
+     else
+        nk = nbasisdc(itt)
+     endif
+     nbasis=nk
 
-     allocate(Odcsubtemp(nbasisdc(itt),nbasisdc(itt)))
-     allocate(VECtemp(nbasisdc(itt),nbasisdc(itt)))
-     allocate(Vtemp(3,nbasisdc(itt)))
-     allocate(EVAL1temp(nbasisdc(itt)))
-     allocate(IDEGEN1temp(nbasisdc(itt)))
+     allocate(Odcsubtemp(nk,nk))
+     allocate(VECtemp(nk,nk))
+     allocate(Vtemp(3,nk))
+     allocate(EVAL1temp(nk))
+     allocate(IDEGEN1temp(nk))
 
      do iixiao=1,nbasis
         do jjxiao=1,nbasis

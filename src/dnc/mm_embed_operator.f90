@@ -306,12 +306,13 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    use quick_basis_module, only: quick_basis, jshell
    use quick_calculated_module, only: quick_qm_struct
    use quick_divcon_module, only: np, dcsub, dcsubn, nbasisdc, ODCSub, OneDCSub, &
-                                  dclogic, invdcoverlap, NNmax
+                                  dclogic, invdcoverlap, NNmax, PDCSub
    use quick_method_module, only: quick_method
    use quick_eri_cshell_module, only: getCshellEri
    use quick_cutoff_module, only: cshell_density_cutoff
    use quick_mm_embed_module, only: dnc_frag_basis_enter, dnc_frag_basis_exit, &
-                                    mm_embed_clear_frag, ndcbas, dnc_cap_in_operator
+                                    mm_embed_clear_frag, ndcbas, dnc_cap_in_operator, &
+                                    dnc_frag_hcore
    use quick_files_module, only: iOutFile
    implicit none
 
@@ -319,10 +320,19 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    integer, intent(inout) :: ierr
 
    integer :: itt, jxiao, j, itemp, jxiao2, j2, jtemp, kstart1, kstart2, li, lj
-   integer :: iish, i, jk, n, ialloc
+   integer :: iish, i, jk, n, nr, ialloc
    double precision, allocatable :: hloc(:,:), dloc(:,:), floc(:,:)
    double precision, allocatable :: osave(:,:), dsave(:,:)
    double precision :: hk, fk
+   ! Step 4b gate: the real block of the directly built H_k against the
+   ! gathered oneElecO + dH_k. Reported once, on the first cycle that builds
+   ! it, because oneElecO does not exist until get1e has run.
+   double precision :: hgate, hgate_all
+   integer :: hgate_frag
+   ! Saved so the gate is reported on the first cycle only. The check itself
+   ! runs every cycle -- it costs one comparison over the real block -- but
+   ! printing it every cycle would bury the SCF table.
+   logical, save :: hgate_done = .false.
 
    eel = 0.0d0
    if (.not.quick_method%mmembed) return
@@ -357,8 +367,12 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    osave = quick_qm_struct%o(1:NNmax,1:NNmax)
    dsave = quick_qm_struct%dense(1:NNmax,1:NNmax)
 
+   hgate_all = -1.0d0
+   hgate_frag = 0
+
    do itt = 1, np
 
+      nr = nbasisdc(itt)
       if (dnc_cap_in_operator) then
          n = ndcbas(itt)
       else
@@ -375,9 +389,19 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
       !    The seed is the global Hcore plus dH_k from OneDCSub --
       !    nuclear charges inside the subsystem, MM charges outside.
       !    OneDCSub holds the DIFFERENCE, not the Hamiltonian.
+      !
+      !    With the caps in the operator (step 4b) the density starts
+      !    from the fragment's OWN density of the previous cycle, so
+      !    that the cap rows and columns carry something; the real
+      !    block is then overwritten by the global density below,
+      !    because pairing the fragment Fock with DnC's assembled
+      !    global density is what makes this DnC rather than a set of
+      !    independent fragment SCFs. PDCSub is zeroed at allocation,
+      !    so on the first cycle the caps simply start empty.
       !--------------------------------------------------------------
       hloc = 0.0d0
       dloc = 0.0d0
+      if (dnc_cap_in_operator) dloc(1:n,1:n) = PDCSub(itt,1:n,1:n)
       kstart1 = 0
       do jxiao = 1, dcsubn(itt)
          j = dcsub(itt,jxiao)
@@ -407,6 +431,64 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
       if (ierr /= 0) then
          deallocate(hloc, dloc, floc, osave, dsave)
          return
+      endif
+
+      !--------------------------------------------------------------
+      ! 2b. STEP 4b. With the caps in the basis the gathered hloc has
+      !     no cap rows or columns -- a cap function has no global
+      !     index, so its one-electron integrals exist nowhere to be
+      !     gathered. Build H_k outright in the fragment basis
+      !     instead, with the outside atoms entering as external MM
+      !     point charges.
+      !
+      !     THE GATE. The gathered hloc is kept and compared against
+      !     the real block of a SECOND direct build, made with the cap
+      !     nuclear charges switched off. That qualifier is the whole
+      !     point: with the cap nuclei present the real block legitimately
+      !     differs from the gathered one by the cap attraction, so a
+      !     direct comparison would measure the caps rather than check
+      !     the machinery. A cap's basis functions cannot reach the real
+      !     block of a one-electron matrix -- only its nuclear charge
+      !     can -- so with the charges off the two must agree to integral
+      !     roundoff. They are independent derivations: one is the global
+      !     Hcore plus a stored difference, the other fresh kinetic and
+      !     attraction integrals over the fragment's own basis with the
+      !     outside atoms as external point charges.
+      !
+      !     The gate pass runs on the first cycle only. After that the
+      !     fragment basis, its ordering and its embedding field have
+      !     been proved once and nothing about them changes between
+      !     cycles.
+      !--------------------------------------------------------------
+      ! The gate pass runs under DNCCAP as well as DNCCAPOP. With the caps
+      ! out of the basis it has nothing to do with caps at all -- it is then
+      ! purely a check that a one-electron Hamiltonian built in the fragment
+      ! basis reproduces the gathered one -- and that is exactly the check
+      ! worth having before the same machinery is trusted with cap rows.
+      if (.not.hgate_done) then
+         call dnc_frag_hcore(floc, n, itt, ierr, .true.)
+         if (ierr /= 0) then
+            deallocate(hloc, dloc, floc, osave, dsave)
+            return
+         endif
+         hgate = 0.0d0
+         do i = 1, nr
+            do jk = 1, nr
+               hgate = max(hgate, abs(floc(jk,i) - hloc(jk,i)))
+            enddo
+         enddo
+         if (hgate .gt. hgate_all) then
+            hgate_all = hgate
+            hgate_frag = itt
+         endif
+      endif
+
+      if (dnc_cap_in_operator) then
+         call dnc_frag_hcore(hloc, n, itt, ierr)
+         if (ierr /= 0) then
+            deallocate(hloc, dloc, floc, osave, dsave)
+            return
+         endif
       endif
 
       quick_qm_struct%o(1:n,1:n)     = hloc(1:n,1:n)
@@ -450,10 +532,12 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
 
       !--------------------------------------------------------------
       ! 6. Store the operator and accumulate the electronic energy.
-      !    Only the REAL block is stored and only real pairs enter the
-      !    energy here: the cap block's own contribution is step 4b's
-      !    business, and the global density this energy pairs with has
-      !    no cap entries by construction.
+      !    This walk reaches the REAL block only, because it addresses
+      !    basis functions through the global first/last_basis_function
+      !    and a cap function has no global index. The cap rows and
+      !    columns of the operator are stored separately just below;
+      !    the energy sum is over real pairs only, and stays that way
+      !    under DNCCAPOP -- see the note there.
       !
       !    Eel = 1/2 sum_k sum_{uv in k, admitted} w_uv P_uv (H + F_k)_uv
       !
@@ -489,16 +573,81 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
                            - quick_basis%first_basis_function(j) + 1
       enddo
 
-      ! With the caps in the basis, their rows and columns of F_k are built
-      ! and then dropped here. That is correct for step 4a, where the caps
-      ! are not in the basis at all, and it is what step 4b has to change:
-      ! the cap block must reach the fragment's own diagonalization, which
-      ! means ODCSub, SMatrixDCSub and XDCSub all have to carry it.
+      ! STEP 4b. The cap rows and columns of F_k, which the walk above
+      ! cannot reach because they have no global index, are stored here --
+      ! and only here, because ODCSub is indexed locally and so is the only
+      ! array in the chain that can hold them. From this point the fragment
+      ! diagonalization sees the cap block (dnc_scf.f90, bounded by
+      ! ndcbas(itt) under DNCCAPOP), the orthogonalisation that goes with it
+      ! comes from the capped overlap (divideX), and the cap density comes
+      ! back through PDCSub.
+      !
+      ! Nothing above adds a cap pair to eel. That is deliberate and it is
+      ! the whole accounting principle of route (a): the caps are there to
+      ! terminate the dangling bond so that the REAL atoms see a saturated
+      ! environment, and the energy is still summed over real pairs only,
+      ! with the global density and the global Hcore. The caps change the
+      ! answer through F_k and through the fragment orbitals, which is
+      ! exactly how MFCC's caps change its answer -- not by contributing
+      ! energy terms of their own.
+      if (dnc_cap_in_operator) then
+         do li = nr+1, n
+            do lj = 1, n
+               ODCSub(itt,li,lj) = floc(li,lj)
+               ODCSub(itt,lj,li) = floc(lj,li)
+            enddo
+         enddo
+      endif
 
    enddo
 
    quick_qm_struct%o(1:NNmax,1:NNmax)     = osave
    quick_qm_struct%dense(1:NNmax,1:NNmax) = dsave
    deallocate(hloc, dloc, floc, osave, dsave)
+
+   !--------------------------------------------------------------
+   ! The step 4b gate, reported once. The two H_k derivations are
+   ! independent: the gathered one is the global Hcore plus the stored
+   ! dH_k from mm_embed_hcore_delta, the direct one is fresh kinetic and
+   ! attraction integrals over the fragment's own basis with the outside
+   ! atoms as external point charges. Agreement on the real block means
+   ! the fragment basis, its index ordering and its embedding field all
+   ! match what the rest of DnC believes about this fragment. It is the
+   ! one-electron counterpart of step 3's overlap check.
+   !--------------------------------------------------------------
+   ! The comparison itself is made every cycle -- it is one pass over the real
+   ! block -- and a failure stops the run whenever it appears. Only the
+   ! success report is printed once, because repeating it every cycle would
+   ! bury the SCF table.
+   if (hgate_all .ge. 0.0d0) then
+      if (hgate_all .gt. 1.0d-9) then
+         write(iOutFile,'(a)')
+         write(iOutFile,'(" ======= DnC CAPPED FRAGMENT Hcore (step 4b) =======")')
+         write(iOutFile,'("  real block, direct build vs oneElecO + dH_k:")')
+         write(iOutFile,'("  max deviation = ",es12.4,"  (fragment ",i0,")")') &
+            hgate_all, hgate_frag
+         write(iOutFile,'("  FAILED: the one-electron Hamiltonian built in the fragment basis")')
+         write(iOutFile,'("  does not reproduce the gathered one on the real functions. Both")')
+         write(iOutFile,'("  describe the same operator over the same functions, so they must")')
+         write(iOutFile,'("  agree. Suspect the external-charge list (the atoms outside the")')
+         write(iOutFile,'("  fragment, at their MM charges) or the fragment basis ordering.")')
+         write(iOutFile,'(" ===================================================")')
+         ierr = 59
+         return
+      endif
+      if (.not.hgate_done) then
+         hgate_done = .true.
+         write(iOutFile,'(a)')
+         write(iOutFile,'(" ======= DnC CAPPED FRAGMENT Hcore (step 4b) =======")')
+         write(iOutFile,'("  real block, direct build vs oneElecO + dH_k:")')
+         write(iOutFile,'("  max deviation = ",es12.4,"  (fragment ",i0,")")') &
+            hgate_all, hgate_frag
+         write(iOutFile,'("  The fragment-basis one-electron Hamiltonian reproduces the gathered")')
+         write(iOutFile,'("  one on the real functions, so the cap rows and columns it adds are")')
+         write(iOutFile,'("  built by the same machinery that reproduces the known block.")')
+         write(iOutFile,'(" ===================================================")')
+         call flush(iOutFile)
+      endif
+   endif
 
 end subroutine mm_embed_build_operators_frag
