@@ -1049,7 +1049,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! per-subsystem scratch used to build them. See the block below.
    double precision, allocatable :: gksub(:,:), aloc(:,:), bloc(:,:), cloc(:,:)
    double precision :: wocc
-   integer :: nnmaxl, ntt, alloc_stat, myrank, ierror
+   integer :: nnmaxl, ntt, alloc_stat, myrank, ierror, isub
 
    myrank = 0
 #ifdef MPIV
@@ -1168,12 +1168,21 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    !------------------------------------------------------------------
 
    nnmaxl = 0
+#ifdef MPIV
    do ifrag=1, mpi_dc_fragn(myrank)
       itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+#endif
       nnmaxl = max(nnmaxl,nbasisdc(itt))
    enddo
 
-   allocate(gksub(mpi_dc_fragn(myrank), nnmaxl), aloc(nnmaxl,nnmaxl), bloc(nnmaxl,nnmaxl), &
+#ifdef MPIV
+   allocate(gksub(mpi_dc_fragn(myrank), nnmaxl))
+#else
+   allocate(gksub(np, nnmaxl))
+#endif
+   allocate(aloc(nnmaxl,nnmaxl), bloc(nnmaxl,nnmaxl), &
             cloc(nnmaxl,nnmaxl), stat=alloc_stat)
    if (alloc_stat /= 0) then
       call PrtErr(iOutFile,'fermiSCF could not allocate the Fermi search weights.')
@@ -1189,8 +1198,14 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       return
    endif
 
+#ifdef MPIV
    do ifrag=1, mpi_dc_fragn(myrank)
       itt = mpi_dc_frag(myrank, ifrag)
+      isub = ifrag
+#else
+   do itt=1,np
+      isub=itt
+#endif
       ntt = nbasisdc(itt)
 
       ! Build A. Deliberately the same loop nest, the same Kstart bookkeeping
@@ -1227,7 +1242,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          do I=1,ntt
             temp1=temp1+cloc(I,K)*bloc(I,K)
          enddo
-         gksub(ifrag,k)=temp1
+         gksub(isub,k)=temp1
       enddo
    enddo
 
@@ -1241,8 +1256,14 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       niter = niter + 1
 
       temp = 0.0d0
+#ifdef MPIV
       do ifrag=1, mpi_dc_fragn(myrank)
          itt = mpi_dc_frag(myrank, ifrag)
+         isub = ifrag
+#else
+      do itt=1,np
+         isub = itt
+#endif
          do K=1,nbasisdc(itt)
             deltae = evaldcsub(itt,k) - efermi(1)
             arg = betah*deltae
@@ -1256,7 +1277,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
             endif
 
             if(dabs(fermitemp).ge.0.00000000001d0)then
-               temp = temp + wocc*fermitemp*gksub(ifrag,k)
+               temp = temp + wocc*fermitemp*gksub(isub,k)
             endif
          enddo
       enddo
@@ -1309,16 +1330,24 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! Ei is Fermi energy which is unknow but can be get from normlization constraint
    !--------------------------------------------
 
+#ifdef MPIV
    do ifrag=1, mpi_dc_fragn(myrank)
       itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+#endif
       do I=1,nbasisdc(itt)
          do J=1,nbasisdc(itt)
             Pdcsubtran(I,J,itt)=0.0d0
          enddo
       enddo
    enddo
+#ifdef MPIV
    do ifrag=1, mpi_dc_fragn(myrank)
       itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+#endif
       do K=1,nbasisdc(itt)
          deltae = evaldcsub(itt,K) - efermi(1)
          arg = betah*deltae
@@ -1349,8 +1378,12 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    enddo
 
    ! And Puv are symmatry
+#ifdef MPIV
    do ifrag=1, mpi_dc_fragn(myrank)
       itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+#endif
       do I=1,nbasisdc(itt)
          do J=I,nbasisdc(itt)
             Pdcsub(itt,I,J)=Pdcsubtran(J,I,itt)
@@ -1364,8 +1397,12 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! What we want to do is to transfer them to full-system density matrix
    !------------------------------------------------
    ! Xiao HE reconsider buffer area 07/17/2008
+#ifdef MPIV
    do ifrag=1, mpi_dc_fragn(myrank)
       itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+#endif
       Kstart1=0
       do jtt=1,dcsubn(itt)
          Iblockatom=dcsub(itt,jtt)
