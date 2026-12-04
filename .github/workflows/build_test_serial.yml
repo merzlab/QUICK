@@ -159,7 +159,7 @@ jobs:
           make fulltest
       - name: 'Upload Test Artifacts for Serial Version'
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: serial-legacy-configure-make-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}
           path: |
@@ -169,7 +169,7 @@ jobs:
           retention-days: 3
           compression-level: 6
       - name: 'Download Test Artifacts for Serial Version'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: serial-legacy-configure-make-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}
       - name: 'Display Artifacts'
@@ -506,7 +506,7 @@ jobs:
           ./runtest --serial --full
       - name: 'Upload Test Artifacts for Serial Version'
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: serial-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}
           path: |
@@ -516,7 +516,7 @@ jobs:
           retention-days: 3
           compression-level: 6
       - name: 'Download Test Artifacts for Serial Version'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: serial-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}
       - name: 'Display Artifacts'
