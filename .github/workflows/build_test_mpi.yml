@@ -201,10 +201,11 @@ jobs:
         run: |
           make -j2 all install
       - name: 'Run Tests for MPI Version (Make) Using 2 MPI Processes'
+        id: run_tests
         run: |
           make fulltest
       - name: 'Upload Test Artifacts for MPI Version'
-        if: always()
+        if: failure() && steps.run_tests.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: mpi-legacy-configure-make-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}-${{ matrix.mpi-type }}
@@ -214,13 +215,6 @@ jobs:
             ${{ github.workspace }}/install/test/runs/mpi
           retention-days: 3
           compression-level: 6
-      - name: 'Download Test Artifacts for MPI Version'
-        uses: actions/download-artifact@v7
-        with:
-          name: mpi-legacy-configure-make-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}-${{ matrix.mpi-type }}
-      - name: 'Display Artifacts'
-        run: |
-          ls -R
   build-and-test-mpi-cmake:
     strategy:
       fail-fast: false
@@ -601,6 +595,7 @@ jobs:
           cmake --build . --parallel 2 --verbose
           cmake --install .
       - name: 'Run Tests for MPI Version Using 2 MPI Processes'
+        id: run_tests
         run: |
           if [ ${{ matrix.compiler-type }} == 'INTELLLVM' ]; then
             source /opt/intel/oneapi/setvars.sh
@@ -608,7 +603,7 @@ jobs:
           cd install
           ./runtest --mpi --full
       - name: 'Upload Test Artifacts for MPI Version'
-        if: always()
+        if: failure() && steps.run_tests.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: mpi-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}-${{ matrix.mpi-type }}
@@ -618,10 +613,3 @@ jobs:
             ${{ github.workspace }}/install/test/runs/mpi
           retention-days: 3
           compression-level: 6
-      - name: 'Download Test Artifacts for MPI Version'
-        uses: actions/download-artifact@v7
-        with:
-          name: mpi-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type }}-${{ matrix.compiler-version }}-${{ matrix.mpi-type }}
-      - name: 'Display Artifacts'
-        run: |
-          ls -R
