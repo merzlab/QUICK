@@ -416,7 +416,7 @@ if(HIP)
 
         if("${QUICK_USER_ARCH}" STREQUAL "gfx1201")
             message(STATUS "Configuring QUICK for gfx1201")
-            list(APPEND AMD_HIP_FLAGS -DAMD_ARCH_GFX1201)
+            list(APPEND AMD_HIP_FLAGS -DAMD_ARCH_GFX1201 -DUSE_LEGACY_ATOMICS)
             set(FOUND "TRUE")
         endif()
 
