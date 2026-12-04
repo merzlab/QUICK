@@ -83,7 +83,7 @@ jobs:
     name: ${{ matrix.os }} - Serial - Legacy - ${{ matrix.compiler-type }} - ${{ matrix.compiler-version }}
     steps:
       - name: 'Checkout Repository'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 'Install Dependencies for Serial Version'
         run: |
@@ -346,7 +346,7 @@ jobs:
     name: ${{ matrix.os }} - Serial - CMake - ${{ matrix.compiler-type }} - ${{ matrix.compiler-version }}
     steps:
       - name: 'Checkout Repository'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: 'Setup Environment Variables for Building and Running Tests'
         run: |
