@@ -212,7 +212,10 @@ jobs:
           path: |
             ${{ github.workspace }}/install/runtest.log
             ${{ github.workspace }}/install/runtest-verbose.log
+            ${{ github.workspace }}/install/.quick.*.runtest.log
+            ${{ github.workspace }}/install/.quick.*.runtest-verbose.log
             ${{ github.workspace }}/install/test/runs/mpi
+          include-hidden-files: true
           retention-days: 3
           compression-level: 6
   build-and-test-mpi-cmake:
@@ -610,6 +613,9 @@ jobs:
           path: |
             ${{ github.workspace }}/install/runtest.log
             ${{ github.workspace }}/install/runtest-verbose.log
+            ${{ github.workspace }}/install/.quick.*.runtest.log
+            ${{ github.workspace }}/install/.quick.*.runtest-verbose.log
             ${{ github.workspace }}/install/test/runs/mpi
+          include-hidden-files: true
           retention-days: 3
           compression-level: 6
