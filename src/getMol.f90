@@ -30,7 +30,6 @@ subroutine getMol(ierr)
 
    integer :: fail
 
-   logical :: present
    integer :: i,j,k,itemp
    integer, intent(inout) :: ierr
 
@@ -249,7 +248,6 @@ subroutine initialGuess(ierr)
 
    integer, intent(inout) :: ierr
 
-   logical :: present
    integer :: failed, fail
    character(len=80) :: keyWD
    integer n,sadAtom
@@ -260,61 +258,32 @@ subroutine initialGuess(ierr)
    call zeroMatrix(quick_qm_struct%dense,nbasis)
    if (quick_method%unrst) call zeroMatrix(quick_qm_struct%denseb,nbasis)
 
-   present = .false.
+   ! MFCC Initial Guess
+   !if(quick_method%MFCC)then
+   !   call MFCC_initial_guess
+   !endif
 
-   if (present) then
-      call quick_open(iDataFile, dataFileName, 'O', 'U', 'W',.true.,ierr)
-      CHECK_ERROR(ierr)
-
-      ! read first part, which is restricted or alpha density matrix
-      call read_real8_rank3(iDataFile, "dense", nbasis, nbasis, 1, quick_qm_struct%dense, failed)
-
-      if(quick_method%unrst) then
-         failed = 0
-         ! read second part, which is beta density matrix
-         call read_real8_rank3(iDataFile, "denseb", nbasis, nbasis, 1, quick_qm_struct%dense, failed)
-         if (failed .eq. 0) then
-            call PrtWrn(iOutFile,"CONVERTING RESTRICTED DENSITY TO UNRESTRICTED")
-            do I=1,nbasis
-               do J =1,nbasis
-                  quick_qm_struct%dense(J,I) = quick_qm_struct%dense(J,I)/2.d0
-                  quick_qm_struct%denseb(J,I) = quick_qm_struct%dense(J,I)
-               enddo
-            enddo
+   !  SAD initial guess or density read from checkpoint
+   if (quick_method%readden) then
+      if (master) then
+         call chk_read('dense', nbasis, nbasis, quick_qm_struct%dense)
+         if (quick_method%unrst) then
+            call chk_read('denseb', nbasis, nbasis, quick_qm_struct%denseb)
          endif
       endif
-      close(iDataFile)
-
-   else
-
-
-      ! MFCC Initial Guess
-      !if(quick_method%MFCC)then
-      !   call MFCC_initial_guess
-      !endif
-
-      !  SAD initial guess or density read from checkpoint
-      if (quick_method%readden) then
-         if (master) then
-            call chk_read('dense', nbasis, nbasis, quick_qm_struct%dense)
-            if (quick_method%unrst) then
-               call chk_read('denseb', nbasis, nbasis, quick_qm_struct%denseb)
-            endif
-         endif
-      else if (quick_method%SAD) then
-         call getSadDense
-      endif
-
-      if(quick_method%unrst .and. .not. quick_method%readden) then
-        do I=1,nbasis
-          do J =1,nbasis
-            quick_qm_struct%dense(J,I) = quick_qm_struct%dense(J,I)/2.d0
-            quick_qm_struct%denseb(J,I) = quick_qm_struct%dense(J,I)
-          enddo
-        enddo
-      endif
-
+   else if (quick_method%SAD) then
+      call getSadDense
    endif
+
+   if(quick_method%unrst .and. .not. quick_method%readden) then
+     do I=1,nbasis
+       do J =1,nbasis
+         quick_qm_struct%dense(J,I) = quick_qm_struct%dense(J,I)/2.d0
+         quick_qm_struct%denseb(J,I) = quick_qm_struct%dense(J,I)
+       enddo
+     enddo
+   endif
+
 
    ! debug initial guess
    if (quick_method%debug) call debugInitialGuess
