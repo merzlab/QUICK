@@ -18,6 +18,9 @@ concurrency:
   group: pr-${{ github.event.pull_request.number }}-mpi
   cancel-in-progress: true
 
+env:
+  UCX_TLS: tcp,self,sm
+
 jobs:
   build-and-test-mpi-legacy-configure-make:
     strategy:
