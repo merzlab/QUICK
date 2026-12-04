@@ -122,7 +122,7 @@ jobs:
 
       - name: 'Upload Test Artifacts for CUDA Version'
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: cuda-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type}}-${{ matrix.compiler-version }}-${{ matrix.cuda-version }}
           path: |
@@ -133,7 +133,7 @@ jobs:
           compression-level: 6
 
       - name: 'Download Test Artifacts for CUDA Version'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: cuda-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type}}-${{ matrix.compiler-version }}-${{ matrix.cuda-version }}
 
