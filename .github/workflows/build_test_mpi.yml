@@ -112,11 +112,13 @@ jobs:
             mpi-install: 'mpich libmpich-dev'
             hdf5-install: ''
             hdf5-restart-support: FALSE
+
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os }} - ${{ matrix.mpi-type }} - Legacy - ${{ matrix.compiler-type }} - ${{ matrix.compiler-version }}
     steps:
       - name: 'Checkout Repository'
         uses: actions/checkout@v4
+
       - name: 'Install Dependencies for MPI Version'
         run: |
           if [ "$RUNNER_OS" == "Linux" ]; then
@@ -188,6 +190,7 @@ jobs:
             echo "MPICH_CXX=${{ matrix.cxx-compiler }}" >> "$GITHUB_ENV"
             echo "MPICH_FC=${{ matrix.fortran-compiler }}" >> "$GITHUB_ENV"
           fi
+
       - name: 'Configure MPI Version'
         run: |
           if [ ${{ matrix.hdf5-restart-support }} == TRUE ]; then
@@ -197,13 +200,16 @@ jobs:
             ./configure --mpi --enablef --shared --verbose --prefix $PWD/install \
               ${{ matrix.compiler-type }}
           fi
+
       - name: 'Build and Install MPI Version Using 2 Jobs'
         run: |
           make -j2 all install
+
       - name: 'Run Tests for MPI Version (Make) Using 2 MPI Processes'
         id: run_tests
         run: |
           make fulltest
+
       - name: 'Upload Test Artifacts for MPI Version'
         if: failure() && steps.run_tests.outcome == 'failure'
         uses: actions/upload-artifact@v7
@@ -423,11 +429,13 @@ jobs:
             mpi-install: 'open-mpi'
             hdf5-install: 'hdf5'
             hdf5-restart-support: TRUE
+
     runs-on: ${{ matrix.os }}
     name: ${{ matrix.os }} - ${{ matrix.mpi-type }} - CMake - ${{ matrix.compiler-type }} - ${{ matrix.compiler-version }}
     steps:
       - name: 'Checkout Repository'
         uses: actions/checkout@v4
+
       - name: 'Setup Environment Variables for Building and Running Tests'
         run: |
           echo "QUICK_BASIS=$PWD/install/basis" >> "$GITHUB_ENV"
@@ -467,6 +475,7 @@ jobs:
                 echo "PATH=$(brew --prefix)/bin:$(brew --prefix)/opt/llvm@${{ matrix.compiler-version }}/bin:$PATH" >> "$GITHUB_ENV"
               fi
           fi
+
       - name: 'Install Dependencies for MPI Version'
         run: |
           if [ "$RUNNER_OS" == "Linux" ]; then
@@ -530,6 +539,7 @@ jobs:
               fi
             fi
           fi
+
       - name: 'Log Software Environment Configuration'
         run: |
           if [ "$RUNNER_OS" == "Linux" ]; then
@@ -574,6 +584,7 @@ jobs:
             echo "CMake version:"
             cmake --version
           fi
+
       - name: 'Configure MPI Version'
         run: |
           mkdir build
@@ -589,6 +600,7 @@ jobs:
               -DMPI=TRUE -DENABLEF=TRUE -DHDF5=${{ matrix.hdf5-restart-support }} \
               -DCMAKE_INSTALL_PREFIX=$PWD/../install
           fi
+
       - name: 'Build and Install MPI Version Using 2 Jobs'
         run: |
           if [ ${{ matrix.compiler-type }} == 'INTELLLVM' ]; then
@@ -597,6 +609,7 @@ jobs:
           cd build
           cmake --build . --parallel 2 --verbose
           cmake --install .
+
       - name: 'Run Tests for MPI Version Using 2 MPI Processes'
         id: run_tests
         run: |
@@ -605,6 +618,7 @@ jobs:
           fi
           cd install
           ./runtest --mpi --full
+
       - name: 'Upload Test Artifacts for MPI Version'
         if: failure() && steps.run_tests.outcome == 'failure'
         uses: actions/upload-artifact@v7
