@@ -116,27 +116,22 @@ jobs:
           cmake --install .
 
       - name: 'Run Tests'
+        id: run_tests
         run: |
           cd install
           ./runtest --cuda --full
 
       - name: 'Upload Test Artifacts for CUDA Version'
-        if: always()
+        if: failure() && steps.run_tests.outcome == 'failure'
         uses: actions/upload-artifact@v7
         with:
           name: cuda-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type}}-${{ matrix.compiler-version }}-${{ matrix.cuda-version }}
           path: |
             ${{ github.workspace }}/install/runtest.log
             ${{ github.workspace }}/install/runtest-verbose.log
+            ${{ github.workspace }}/install/.quick.*.runtest.log
+            ${{ github.workspace }}/install/.quick.*.runtest-verbose.log
             ${{ github.workspace }}/install/test/runs/cuda
+          include-hidden-files: true
           retention-days: 3
           compression-level: 6
-
-      - name: 'Download Test Artifacts for CUDA Version'
-        uses: actions/download-artifact@v8
-        with:
-          name: cuda-cmake-tests-${{ matrix.os }}-${{ matrix.compiler-type}}-${{ matrix.compiler-version }}-${{ matrix.cuda-version }}
-
-      - name: 'Display Artifacts'
-        run: |
-          ls -R 
