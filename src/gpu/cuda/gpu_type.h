@@ -369,6 +369,11 @@ struct gpu_simulation_type {
     int sqrQshell;
     int2 *sorted_YCutoffIJ;
     QUICKDouble *cutMatrix;
+    // DnC far field (QUICK_CFMM): when cfmm_on, skip a quartet whose two
+    // home atoms (atom of the first shell of each pair) are not near;
+    // cfmm_near holds one bit per atom pair (bit a * natom + b, 0-based)
+    int cfmm_on;
+    unsigned int *cfmm_near;
     QUICKDouble *YCutoff;
     QUICKDouble *cutPrim;
     int *dcConnect; // NULL for non-DnC jobs; jshell x jshell fragment-connectivity flags
@@ -705,7 +710,7 @@ void gpu_buffer_type<T> :: Allocate()
             gpu->totalCPUMemory += sizeof(T) * _length * _length2;
 
             //Allocate CPU memory
-            _hostData = new T[_length * _length2];
+            _hostData = new T[(size_t) _length * _length2];
             memset(_hostData, 0, sizeof(T) * _length * _length2);
         } else {
             //Allocate GPU memeory
@@ -725,7 +730,7 @@ void gpu_buffer_type<T> :: Allocate()
             gpu->totalCPUMemory += sizeof(T) * _length * _length2;
 
             //Allocate CPU memory
-            _hostData = new T[_length * _length2];
+            _hostData = new T[(size_t) _length * _length2];
             memset(_hostData, 0, sizeof(T) * _length * _length2);
         } else {
             //Allocate GPU memory

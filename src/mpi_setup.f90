@@ -278,11 +278,12 @@
     
     call MPI_BCAST(kshells,natomt,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(kshellf,natomt,mpi_integer,0,quick_comm,quick_mpi_error)
-    ! Chunked (see quick_mpi_module.f90): jshell^2 can exceed INT32_MAX for
-    ! very large systems, and widening the Fortran count alone would not
-    ! help since several MPI libraries' classic Fortran binding truncates
-    ! the count to a 4-byte C int regardless.
-    call mpi_bcast_int_chunked(dcconnect(1,1), int(jshell,kind=8)*int(jshell,kind=8), &
+    ! dcconnect exists only with the dense tables (not for pair-list-only
+    ! DnC HF). Chunked (see quick_mpi_module.f90): jshell^2 can exceed
+    ! INT32_MAX for very large systems, and widening the Fortran count alone
+    ! would not help since several MPI libraries' classic Fortran binding
+    ! truncates the count to a 4-byte C int regardless.
+    if (allocated(dcconnect)) call mpi_bcast_int_chunked(dcconnect(1,1), int(jshell,kind=8)*int(jshell,kind=8), &
           0, quick_comm, quick_mpi_error)
     
     call MPI_BCAST(np,1,mpi_integer,0,quick_comm,quick_mpi_error)

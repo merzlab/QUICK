@@ -47,7 +47,10 @@ module quick_mfcc_module
     logical :: mfcc_reordered = .false.
     integer, allocatable :: mfcc_perm(:)
     double precision, allocatable :: mfcccord(:,:,:)
-    integer ::Ftmp(500)
+    ! Scratch for printing one atom list (a dccore/dcbuffer1/dcsub row). Sized
+    ! in inidivcon to natomt, the second dimension of those arrays, since a
+    ! subsystem can hold any number of atoms up to that.
+    integer, allocatable :: Ftmp(:)
     character(len=500)::linetmp
     character(len=2), allocatable :: mfccatomxiao(:,:)
     integer, allocatable :: mfccstart(:), mfccfinal(:), mfccbases(:), mfccbasef(:)

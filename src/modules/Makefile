@@ -29,11 +29,11 @@ modobj = $(objfolder)/quick_exception_module.o $(objfolder)/quick_input_parser_m
 	$(objfolder)/quick_files_module.o $(objfolder)/quick_constants_module.o $(objfolder)/quick_method_module.o \
 	$(objfolder)/quick_io_module.o $(objfolder)/quick_molspec_module.o $(objfolder)/quick_gaussian_class_module.o \
 	$(objfolder)/quick_size_module.o $(objfolder)/quick_basis_module.o $(objfolder)/quick_calculated_module.o \
-	$(objfolder)/quick_divcon_module.o $(objfolder)/quick_ecp_module.o $(objfolder)/quick_electrondensity_module.o \
+	$(objfolder)/quick_divcon_module.o $(objfolder)/quick_dnc_pattern_module.o $(objfolder)/quick_ecp_module.o $(objfolder)/quick_electrondensity_module.o \
 	$(objfolder)/quick_timer_module.o $(objfolder)/quick_mfcc_module.o $(objfolder)/quick_mfcc_species_module.o $(objfolder)/quick_mfcc_repeat_module.o $(objfolder)/quick_params_module.o \
 	$(objfolder)/quick_pb_module.o $(objfolder)/quick_scratch_module.o \
 	$(objfolder)/quick_magma_module.o $(objfolder)/quick_overlap_module.o $(objfolder)/quick_gridpoints_module.o \
-	$(objfolder)/quick_cutoff_module.o $(objfolder)/quick_molsurface_module.o $(objfolder)/quick_molden_module.o \
+	$(objfolder)/quick_shellpair_module.o $(objfolder)/quick_cfmm_module.o $(objfolder)/quick_dnc_screen_module.o $(objfolder)/quick_cutoff_module.o $(objfolder)/quick_molsurface_module.o $(objfolder)/quick_molden_module.o \
 	$(objfolder)/quick_eri_cshell_module.o $(objfolder)/quick_eri_oshell_module.o $(objfolder)/quick_lri_module.o \
 	$(objfolder)/quick_eri_grad_cshell_module.o $(objfolder)/quick_eri_grad_oshell_module.o \
 	$(objfolder)/quick_lri_grad_module.o $(objfolder)/quick_cew_module.o \

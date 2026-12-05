@@ -213,6 +213,8 @@ extern "C" void gpu_new_(
     PRINTDEBUGNS("BEGIN NEW GPU ALLOC AND INIT")
 
     gpu = new gpu_type;
+    gpu->gpu_sim.cfmm_on = 0;
+    gpu->gpu_sim.cfmm_near = NULL;
 
 #if defined(DEBUG) || defined(DEBUGTIME)
     gpu->debugFile = debugFile;
@@ -888,6 +890,35 @@ extern "C" void gpu_upload_cutoff_(QUICKDouble* cutMatrix, QUICKDouble* integral
 //  upload cutoff matrix, only update at first
 //  interation
 //-----------------------------------------------
+//-----------------------------------------------
+//  DnC far field (QUICK_CFMM): atom-pair near mask,
+//  uploaded once; the kernels test it while cfmm_on
+//-----------------------------------------------
+static gpu_buffer_type<int>* cfmm_near_buffer = NULL;
+
+extern "C" void gpu_upload_cfmm_near_(int* mask, int* nwords)
+{
+    PRINTDEBUG("BEGIN TO UPLOAD CFMM NEAR MASK");
+    if (cfmm_near_buffer != NULL) {
+        delete cfmm_near_buffer;
+    }
+    cfmm_near_buffer = new gpu_buffer_type<int>(mask, *nwords);
+    cfmm_near_buffer->Upload();
+    cfmm_near_buffer->DeleteCPU();
+    gpu->gpu_sim.cfmm_near = (unsigned int*) cfmm_near_buffer->_devData;
+    PRINTDEBUG("COMPLETE UPLOADING CFMM NEAR MASK");
+}
+
+
+// on: 1 to switch the skip on, 0 off; returns 1 if it is on (a mask has
+// been uploaded to this GPU), else 0
+extern "C" void gpu_set_cfmm_(int* on)
+{
+    gpu->gpu_sim.cfmm_on = (*on != 0 && gpu->gpu_sim.cfmm_near != NULL) ? 1 : 0;
+    *on = gpu->gpu_sim.cfmm_on;
+}
+
+
 extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble* YCutoff,QUICKDouble* cutPrim)
 {
 #if defined(MPIV_GPU)

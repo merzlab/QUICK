@@ -13,19 +13,21 @@
      use quick_calculated_module, only: quick_qm_struct
      use quick_method_module, only: quick_method
      use quick_scratch_module, only: quick_scratch
-     use quick_basis_module, only: nbasis, jshell, cutmatrix
+     use quick_basis_module, only: nbasis, jshell, cutmatrix, dense_prim_tables
 #if defined(MPIV)
      use quick_basis_module, only: mpi_jshelln, mpi_jshell
 #endif
      use quick_timer_module, only: timer_begin, timer_end, timer_cumer
      use quick_cutoff_module, only: oshell_density_cutoff
-     use quick_eri_oshell_module, only: getOshellEriDC, getOshellEriEnergy
+     use quick_dnc_screen_module, only: scr_on, scr_update, scr_check, screen_check_on
+     use quick_files_module, only: iOutFile
+     use quick_eri_oshell_module, only: getOshellEriDC, getOshellEriEnergy, getOshellEriDCPairs
+     use quick_shellpair_module, only: quick_spl
      use quick_oei_module, only:get1eEnergy, get1e
-     use quick_files_module, only: iOutfile
      use quick_mpi_module, only: master
 
 #if defined(MPIV)
-     use quick_mpi_module, only: bMPI, quick_comm, quick_comm_rank, quick_mpi_error
+     use quick_mpi_module, only: bMPI, quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
      use mpi
 #endif
   
@@ -92,7 +94,20 @@
 #endif
      endif
 
-     call oshell_density_cutoff
+     ! Pair-list screening data: on the DnC patterns when scr_on, else the
+     ! dense cutmatrix. QUICK_SCREEN_CHECK keeps both and compares them.
+     if (scr_on) then
+        call scr_update(quick_qm_struct%dense, quick_qm_struct%denseb)
+        ! the dense cutmatrix exists only for the check modes that keep the
+        ! old tables (QUICK_SCREEN_CHECK, QUICK_PAIR_ERI_CHECK, ...); keep
+        ! it current for them, and compare when asked
+        if (allocated(cutmatrix)) then
+           call oshell_density_cutoff
+           if (screen_check_on()) call scr_check(iOutFile)
+        endif
+     else
+        call oshell_density_cutoff
+     endif
    
 #ifdef MPIV
      call MPI_BARRIER(quick_comm,quick_mpi_error)
@@ -163,19 +178,35 @@
   !  Every nodes will take about jshell/nodes shells integrals such as 1 water, which has 
   !  4 jshell, and 2 nodes will take 2 jshell respectively.
      if(bMPI) then
-        do i=1,mpi_jshelln(quick_comm_rank)
-           ii=mpi_jshell(quick_comm_rank,i)
-           call getOshellEriDC(II)
-        enddo
+        if (quick_spl%npair > 0) then
+           ! pair-list build, bra pairs dealt round-robin over the ranks
+           call getOshellEriDCPairs(quick_comm_rank+1, quick_comm_size)
+        else
+           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           do i=1,mpi_jshelln(quick_comm_rank)
+              ii=mpi_jshell(quick_comm_rank,i)
+              call getOshellEriDC(II)
+           enddo
+        endif
      else
-        do II=1,jshell
-           call getOshellEriDC(II)
-        enddo
-     endif        
+        if (quick_spl%npair > 0) then
+           call dnc_two_electron_serial_open()
+        else
+           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           do II=1,jshell
+              call getOshellEriDC(II)
+           enddo
+        endif
+     endif
 #else
-        do II=1,jshell
-           call getOshellEriDC(II)
-        enddo
+        if (quick_spl%npair > 0) then
+           call dnc_two_electron_serial_open()
+        else
+           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           do II=1,jshell
+              call getOshellEriDC(II)
+           enddo
+        endif
 #endif
   
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
@@ -290,6 +321,15 @@
 
     return
   
+contains
+
+  !-----------------------------------------------------------------
+  ! Serial pair-list two-electron build.
+  !-----------------------------------------------------------------
+  subroutine dnc_two_electron_serial_open()
+     call getOshellEriDCPairs(1, 1)
+  end subroutine dnc_two_electron_serial_open
+
   end subroutine uscf_operatordc
   
   subroutine get_oshell_xc(deltaO)

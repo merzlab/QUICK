@@ -13,28 +13,34 @@
      use quick_calculated_module, only: quick_qm_struct
      use quick_method_module, only: quick_method
      use quick_scratch_module, only: quick_scratch
-     use quick_basis_module, only: nbasis, jshell, cutmatrix
+     use quick_basis_module, only: nbasis, jshell, cutmatrix, dense_prim_tables
 #if defined(MPIV)
      use quick_basis_module, only: mpi_jshelln, mpi_jshell
 #endif
      use quick_timer_module, only: timer_begin, timer_end, timer_cumer
      use quick_cutoff_module, only: cshell_density_cutoff
-     use quick_eri_cshell_module, only: getCshellEriDC, getCshellEriEnergy
+     use quick_dnc_screen_module, only: scr_on, scr_update, scr_check, screen_check_on
+     use quick_eri_cshell_module, only: getCshellEriDC, getCshellEriEnergy, getCshellEriDCPairs
      use quick_oei_module, only:get1eEnergy,get1e
-     use quick_files_module, only: iOutfile
-     use quick_mpi_module, only: master
+     use quick_shellpair_module, only: quick_spl
+     use quick_dnc_pattern_module, only: patP, patF, dnc_patterns_setup, dnc_pattern_find
+     use quick_files_module, only: iOutFile
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
      use quick_divcon_module, only: GPUUseCompactO, GPUCompactOBuf, GPUFragOffset
 #endif
 
 #if defined(MPIV)
-     use quick_mpi_module, only: bMPI, quick_comm, quick_comm_rank, quick_mpi_error
+     use quick_mpi_module, only: bMPI, master, quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
      use mpi
+#else
+     use quick_mpi_module, only: master
 #endif
 
      implicit none
   !   double precision oneElecO(nbasis,nbasis)
      logical :: deltaO
+     logical :: cfmm_prod = .false.
+     integer(kind=8) :: cfmm_nq0 = 0
      integer II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2, I, J
      common /hrrstore/II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2
      double precision tst, te, tred
@@ -92,7 +98,20 @@
      endif
 
   !  Delta density matrix cutoff
-     call cshell_density_cutoff
+     ! Pair-list screening data: on the DnC patterns when scr_on, else the
+     ! dense cutmatrix. QUICK_SCREEN_CHECK keeps both and compares them.
+     if (scr_on) then
+        call scr_update(quick_qm_struct%dense)
+        ! the dense cutmatrix exists only for the check modes that keep the
+        ! old tables (QUICK_SCREEN_CHECK, QUICK_PAIR_ERI_CHECK, ...); keep
+        ! it current for them, and compare when asked
+        if (allocated(cutmatrix)) then
+           call cshell_density_cutoff
+           if (screen_check_on()) call scr_check(iOutFile)
+        endif
+     else
+        call cshell_density_cutoff
+     endif
 
 #ifdef MPIV
      call MPI_BARRIER(quick_comm,quick_mpi_error)
@@ -148,6 +167,10 @@
 
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
         if (quick_method%bGPU) then
+           ! QUICK_CFMM: the GPU kernels skip the far quartets (atom-pair
+           ! near mask) and the far-field J is added on the CPU afterwards
+           call dnc_cfmm_begin()
+           call dnc_cfmm_gpu_mask(.true.)
            call gpu_get_cshell_eri(deltaO, quick_qm_struct%o)
 
            ! O-compaction (9.14): when active, gpu_get_cshell_eri just
@@ -165,6 +188,11 @@
               call gpu_release_compact_o()
               call GatherCompactO(GPUCompactOBuf, GPUFragOffset)
            endif
+
+           ! QUICK_CFMM: skip off again; the far-field J goes into the dense
+           ! Fock matrix after the compact-O fold above
+           call dnc_cfmm_gpu_mask(.false.)
+           call dnc_cfmm_end()
         else
 #endif
   !  Schwartz cutoff is implemented here. (ab|cd)**2<=(ab|ab)*(cd|cd)
@@ -175,19 +203,24 @@
   !  which has 
   !  4 jshell, and 2 nodes will take 2 jshell respectively.
      if(bMPI) then
-        do i=1,mpi_jshelln(quick_comm_rank)
-           ii=mpi_jshell(quick_comm_rank,i)
-           call getCshellEriDC(II)
-        enddo
+        if (quick_spl%npair > 0) then
+           ! pair-list build, bra pairs dealt round-robin over the ranks;
+           ! the far field (QUICK_CFMM) is added by the master only
+           call dnc_cfmm_begin()
+           call getCshellEriDCPairs(quick_comm_rank+1, quick_comm_size)
+           call dnc_cfmm_end()
+        else
+           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           do i=1,mpi_jshelln(quick_comm_rank)
+              ii=mpi_jshell(quick_comm_rank,i)
+              call getCshellEriDC(II)
+           enddo
+        endif
      else
-        do II=1,jshell
-           call getCshellEriDC(II)
-        enddo
+        call dnc_two_electron_serial()
      endif
 #else
-        do II=1,jshell
-           call getCshellEriDC(II)
-        enddo
+        call dnc_two_electron_serial()
 #endif
 
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
@@ -303,5 +336,300 @@
      quick_qm_struct%oSave(:,:) = quick_qm_struct%o(:,:)
 
   return
+
+  contains
+
+  !-----------------------------------------------------------------
+  ! Two-electron part of the DnC Fock build on one process: over the
+  ! shell-pair list when it exists (built for DnC by the master), else
+  ! the four loops over shells. With QUICK_PAIR_ERI_CHECK set in the
+  ! environment, the four-loop result is computed as well and the
+  ! largest difference printed, for validating the pair-list path.
+  !-----------------------------------------------------------------
+  subroutine dnc_two_electron_serial()
+     integer :: ish_first, stat
+     double precision :: t0, t1, t2
+     double precision, allocatable :: obefore(:,:), oref(:,:)
+     character(len=8) :: env
+     logical :: check
+
+     if (quick_spl%npair == 0) then
+        if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+        do ish_first = 1, jshell
+           call getCshellEriDC(ish_first)
+        enddo
+        return
+     endif
+
+     call dnc_cfmm_check()
+
+     call get_environment_variable('QUICK_PAIR_ERI_CHECK', env, status=stat)
+     check = (stat == 0 .or. stat == -1)
+     if (check) then
+        allocate(obefore(nbasis,nbasis), oref(nbasis,nbasis))
+        obefore = quick_qm_struct%o
+        call cpu_time(t0)
+        do ish_first = 1, jshell
+           call getCshellEriDC(ish_first)
+        enddo
+        call cpu_time(t1)
+        oref = quick_qm_struct%o
+        quick_qm_struct%o = obefore
+     endif
+
+     call dnc_cfmm_begin()
+     call dnc_screen_stats_begin()
+     call getCshellEriDCPairs(1, 1)
+     call dnc_screen_stats_end()
+     call dnc_cfmm_end()
+
+     if (check) then
+        call cpu_time(t2)
+        write(iOutFile,'(" PAIR ERI CHECK: max |F(pair list) - F(shell loops)| = ",es10.3, &
+             &"   max |F| = ",es10.3,"   cpu s: shell loops ",f9.2,", pair list ",f9.2)') &
+             maxval(abs(quick_qm_struct%o - oref)), maxval(abs(oref)), t1-t0, t2-t1
+        deallocate(obefore, oref)
+     endif
+  end subroutine dnc_two_electron_serial
+
+
+  !-----------------------------------------------------------------
+  ! QUICK_CFMM (stage 3): far quartets are skipped in the real Fock
+  ! build and their Coulomb part is added from the multipole far field.
+  ! With the exchange safety on (default), a far quartet has no exchange
+  ! because P is exactly zero between its atom groups; the largest |P|
+  ! outside the density pattern is reported every cycle to confirm it.
+  !-----------------------------------------------------------------
+  ! QUICK_SCREEN_STATS: count what the pair-list loop visits and computes
+  subroutine dnc_screen_stats_begin()
+     use quick_dnc_screen_module, only: scr_stats, scr_n_visit, scr_n_schwarz, scr_n_comp, &
+          scr_n_jonly, scr_n_konly, scr_n_both
+     integer :: stat
+     call get_environment_variable('QUICK_SCREEN_STATS', status=stat)
+     scr_stats = (stat == 0 .or. stat == -1)
+     scr_n_visit = 0; scr_n_schwarz = 0; scr_n_comp = 0
+     scr_n_jonly = 0; scr_n_konly = 0; scr_n_both = 0
+  end subroutine dnc_screen_stats_begin
+
+
+  subroutine dnc_screen_stats_end()
+     use quick_dnc_screen_module, only: scr_stats, scr_n_visit, scr_n_schwarz, scr_n_comp, &
+          scr_n_jonly, scr_n_konly, scr_n_both
+     if (.not. scr_stats) return
+     write(iOutFile,'(" SCREEN STATS: kets visited ",i0,", pass Schwarz ",i0,", computed ",i0, &
+          &" (Coulomb only ",i0,", exchange only ",i0,", both ",i0,")")') &
+          scr_n_visit, scr_n_schwarz, scr_n_comp, scr_n_jonly, scr_n_konly, scr_n_both
+  end subroutine dnc_screen_stats_end
+
+
+  subroutine dnc_cfmm_begin()
+     use quick_cfmm_module, only: cfmm_setup, cfmm_report_setup, cfmm_filter, cfmm_nquart, cfmm_ready
+     integer :: stat, ierr
+     logical, save :: reported = .false.
+
+     call get_environment_variable('QUICK_CFMM', status=stat)
+     cfmm_prod = (stat == 0 .or. stat == -1)
+     if (.not. cfmm_prod) return
+     ierr = 0
+     call cfmm_setup(ierr)
+     if (ierr /= 0) error stop 'QUICK_CFMM: setup failed (QUICK_CFMM_L must be 0..20)'
+     if (.not. reported) then
+        if (master) call cfmm_report_setup(iOutFile)
+        reported = .true.
+     endif
+     cfmm_nq0 = cfmm_nquart
+     cfmm_filter = .true.
+  end subroutine dnc_cfmm_begin
+
+
+  subroutine dnc_cfmm_end()
+     use quick_cfmm_module, only: cfmm_jfar, cfmm_filter, cfmm_nquart, cfmm_lmax, cfmm_pout, &
+          cfmm_nint_node, cfmm_nint_atom
+     double precision, allocatable :: jmp(:,:)
+     double precision :: t0, t1, pmax
+
+     integer(kind=8) :: nq, nqsum
+     character(len=24) :: cnq
+#ifdef MPIV
+     integer :: ierr
+#endif
+
+     if (.not. cfmm_prod) return
+     cfmm_filter = .false.
+     nq = cfmm_nquart - cfmm_nq0
+     nqsum = nq
+#if defined MPIV && !defined CUDA_MPIV && !defined HIP_MPIV
+     ! each rank computed its share of the exact quartets
+     if (bMPI) call MPI_REDUCE(nq, nqsum, 1, MPI_INTEGER8, MPI_SUM, 0, quick_comm, ierr)
+#endif
+     ! The rank results are summed into the master's Fock matrix, so the
+     ! far field (from the full density, held by every rank) is added once.
+     if (.not. master) return
+     allocate(jmp(nbasis,nbasis))
+     call cpu_time(t0)
+     call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, jmp)
+     call cpu_time(t1)
+     quick_qm_struct%o = quick_qm_struct%o + jmp
+     pmax = cfmm_pout(quick_qm_struct%dense)
+     write(cnq,'(i0)') nqsum
+#if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
+     if (quick_method%bGPU) cnq = 'on the GPU'
+#endif
+     write(iOutFile,'(" CFMM: exact quartets ",a,", far-field J cpu s ",f8.3, &
+          &" (",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",es10.3)') &
+          trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, pmax
+     deallocate(jmp)
+  end subroutine dnc_cfmm_end
+
+
+  !-----------------------------------------------------------------
+  ! QUICK_CFMM on the GPU: the kernels read an atom-pair near mask (one
+  ! bit per atom pair, uploaded once) and skip a quartet whose two home
+  ! atoms (the atoms of the first shell of each pair) are far apart --
+  ! exactly the quartets the CPU pair-list loop leaves out.
+  !-----------------------------------------------------------------
+  subroutine dnc_cfmm_gpu_mask(on)
+#if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
+     use quick_cfmm_module, only: cfmm_near_mask
+#endif
+     logical, intent(in) :: on
+#if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
+     integer, allocatable :: mask(:)
+     integer :: nwords, ion
+
+     if (.not. cfmm_prod) return
+     ion = merge(1, 0, on)
+     call gpu_set_cfmm(ion)
+     if (on .and. ion == 0) then
+        ! no mask on this GPU yet: upload it once
+        call cfmm_near_mask(mask, nwords)
+        call gpu_upload_cfmm_near(mask, nwords)
+        deallocate(mask)
+        ion = 1
+        call gpu_set_cfmm(ion)
+        if (ion == 0) error stop 'QUICK_CFMM: the near mask could not be set on the GPU'
+     endif
+#else
+     if (on) continue
+#endif
+  end subroutine dnc_cfmm_gpu_mask
+
+
+  !-----------------------------------------------------------------
+  ! QUICK_CFMM_CHECK: validate the multipole far field (CFMM stages 1-2).
+  ! From the density of this cycle, builds the exact Coulomb matrix J
+  ! (pair-list build with the exchange coefficient set to zero), the
+  ! exact J of the near quartets only, and the far-field J from
+  ! multipoles at several truncation orders, and prints how far the
+  ! multipole far field is from the exact far field. Restores o and the
+  ! exchange coefficient, so the SCF is not affected.
+  !-----------------------------------------------------------------
+  subroutine dnc_cfmm_check()
+     use quick_cfmm_module, only: cfmm_setup, cfmm_report_setup, cfmm_jfar, cfmm_filter, &
+          cfmm_nquart, cfmm_lmax
+     use quick_basis_module, only: quick_basis
+     use iso_fortran_env, only: int64
+     integer :: stat, ierr, lt, i, j
+     integer(int64) :: nq0, nq_all, nq_near
+     double precision, allocatable :: o0(:,:), jex(:,:), jnear(:,:), jfex(:,:), jmp(:,:)
+     double precision :: xsave, t0, t1, t2, t3, t4, ejfar, de, dmax, dout
+     logical, allocatable :: infpat(:,:)
+     logical, save :: reported = .false.
+     integer, save :: ndone = 0
+     integer :: nmax
+     character(len=16) :: sval
+
+     call get_environment_variable('QUICK_CFMM_CHECK', status=stat)
+     if (.not.(stat == 0 .or. stat == -1)) return
+     ! QUICK_CFMM_NCHECK: check only the first n SCF cycles (default: all)
+     nmax = huge(1)
+     call get_environment_variable('QUICK_CFMM_NCHECK', sval, status=stat)
+     if (stat == 0) read(sval,*,iostat=stat) nmax
+     if (ndone >= nmax) return
+     ndone = ndone + 1
+     ierr = 0
+     call cfmm_setup(ierr)
+     if (ierr /= 0) then
+        write(iOutFile,'(" CFMM CHECK: setup failed (QUICK_CFMM_L must be 0..20)")')
+        return
+     endif
+     if (.not. reported) then
+        call cfmm_report_setup(iOutFile)
+        reported = .true.
+     endif
+
+     allocate(o0(nbasis,nbasis), jex(nbasis,nbasis), jnear(nbasis,nbasis), &
+              jfex(nbasis,nbasis), jmp(nbasis,nbasis))
+     o0 = quick_qm_struct%o
+     xsave = quick_method%x_hybrid_coeff
+     quick_method%x_hybrid_coeff = 0.0d0
+
+     nq0 = cfmm_nquart
+     call cpu_time(t0)
+     call getCshellEriDCPairs(1, 1)
+     call cpu_time(t1)
+     nq_all = cfmm_nquart - nq0
+     jex = quick_qm_struct%o - o0
+     quick_qm_struct%o = o0
+
+     cfmm_filter = .true.
+     nq0 = cfmm_nquart
+     call getCshellEriDCPairs(1, 1)
+     call cpu_time(t2)
+     nq_near = cfmm_nquart - nq0
+     cfmm_filter = .false.
+     jnear = quick_qm_struct%o - o0
+     quick_qm_struct%o = o0
+     quick_method%x_hybrid_coeff = xsave
+
+     ! the digestion's lower triangle is authoritative (copySym copies it up)
+     do j = 1, nbasis
+        do i = 1, j-1
+           jex(i,j) = jex(j,i)
+           jnear(i,j) = jnear(j,i)
+        enddo
+     enddo
+     jfex = jex - jnear
+     ejfar = 0.5d0 * sum(quick_qm_struct%dense * jfex)
+
+     ! Compare only on the Fock pattern, the blocks the subsystems read.
+     ! Elsewhere plain DnC never computes J (no subsystem uses it), while
+     ! the multipoles do; those elements are reported separately.
+     call dnc_patterns_setup()
+     allocate(infpat(nbasis,nbasis))
+     do j = 1, nbasis
+        do i = 1, nbasis
+           infpat(i,j) = dnc_pattern_find(patF, patF%ao_atom(i), patF%ao_atom(j)) > 0
+        enddo
+     enddo
+
+     write(iOutFile,'(" CFMM CHECK: quartets exact ",i0,", near ",i0," (",f6.2," % moved to the far field)", &
+          &"   max |J| = ",es10.3,", max |J far| = ",es10.3,", E_J far = ",es12.5," Ha", &
+          &"   cpu s: exact J ",f8.2,", near J ",f8.2,"   density = ",a)') &
+          nq_all, nq_near, 100.0d0*dble(nq_all-nq_near)/dble(max(nq_all,1_int64)), &
+          maxval(abs(jex)), maxval(abs(jfex)), ejfar, t1-t0, t2-t1, trim(merge('delta P','P      ',deltaO))
+     do lt = 0, cfmm_lmax, 2
+        call cpu_time(t3)
+        call cfmm_jfar(quick_qm_struct%dense, lt, jmp)
+        call cpu_time(t4)
+        dmax = maxval(abs(jmp - jfex), mask=infpat)
+        dout = maxval(abs(jmp - jfex), mask=.not.infpat)
+        de = 0.5d0 * sum(quick_qm_struct%dense * (jmp - jfex))
+        write(iOutFile,'(" CFMM CHECK:   L = ",i2,"   max |J far(multipole) - J far(exact)| = ",es10.3, &
+             &" on the Fock pattern (",es9.2," on unused elements)   energy error = ",es11.3, &
+             &" Ha (",es10.3," kcal/mol)   cpu s ",f8.3)') &
+             lt, dmax, dout, de, de*627.5095d0, t4-t3
+     enddo
+     ! where the largest difference sits (last order)
+     block
+        integer :: loc(2)
+        loc = maxloc(abs(jmp - jfex), mask=infpat)
+        write(iOutFile,'(" CFMM CHECK:   largest difference on the Fock pattern at (",i0,",",i0,"), atoms ",i0," and ",i0, &
+             &": J far exact ",es12.4,", multipole ",es12.4,", J exact total ",es12.4,", P there ",es12.4)') &
+             loc(1), loc(2), quick_basis%ncenter(loc(1)), quick_basis%ncenter(loc(2)), &
+             jfex(loc(1),loc(2)), jmp(loc(1),loc(2)), jex(loc(1),loc(2)), quick_qm_struct%dense(loc(1),loc(2))
+     end block
+     deallocate(o0, jex, jnear, jfex, jmp, infpat)
+  end subroutine dnc_cfmm_check
 
   end subroutine scf_operatordc

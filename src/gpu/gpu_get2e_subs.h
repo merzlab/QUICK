@@ -1002,6 +1002,17 @@ __global__ void __launch_bounds__(SM_2X_2E_THREADS_PER_BLOCK, 1) get2e_kernel_sp
             int jj = devSim.sorted_Q[JJ];
             int ll = devSim.sorted_Q[LL];
             int nshell = devSim.nshell;
+
+            // DnC far field (QUICK_CFMM): skip the quartet if the home atoms
+            // of its two pairs (atom of the lower-numbered shell) are far
+            // apart; its Coulomb part is added from multipoles on the CPU
+            bool cfmm_keep = true;
+            if (devSim.cfmm_on) {
+                QUICKULL ha = (QUICKULL) (devSim.katom[(ii < jj) ? ii : jj] - 1);
+                QUICKULL hk = (QUICKULL) (devSim.katom[(kk < ll) ? kk : ll] - 1);
+                QUICKULL bit = ha * (QUICKULL) devSim.natom + hk;
+                cfmm_keep = ((devSim.cfmm_near[bit >> 5] >> (bit & 31)) & 1u) != 0;
+            }
 #if defined(USE_TEXTURE)
             int2 tmpInt2Val;
             QUICKDouble val_ii_jj;
@@ -1063,11 +1074,11 @@ __global__ void __launch_bounds__(SM_2X_2E_THREADS_PER_BLOCK, 1) get2e_kernel_sp
             tmpInt2Val = tex1Dfetch(tex_YCutoff, ii + jj * nshell);
             val_ii_jj = __hiloint2double(tmpInt2Val.y, tmpInt2Val.x);
 
-            if ((val_kk_ll * val_ii_jj) > devSim.integralCutoff
+            if (cfmm_keep && (val_kk_ll * val_ii_jj) > devSim.integralCutoff
                     && (val_kk_ll * val_ii_jj * DNMax) > devSim.integralCutoff) {
 
 #else
-            if ((LOC2(devSim.YCutoff, kk, ll, nshell, nshell) * LOC2(devSim.YCutoff, ii, jj, nshell, nshell))
+            if (cfmm_keep && (LOC2(devSim.YCutoff, kk, ll, nshell, nshell) * LOC2(devSim.YCutoff, ii, jj, nshell, nshell))
                     > devSim.integralCutoff
                 && (LOC2(devSim.YCutoff, kk, ll, nshell, nshell) * LOC2(devSim.YCutoff, ii, jj, nshell, nshell) * DNMax)
                     > devSim.integralCutoff) {
