@@ -160,6 +160,43 @@ module quick_method_module
         ! measured from the current density and placed as point charges at
         ! the cut-bond midpoints, split by each bond's overlap population.
         logical :: mmcomp = .false.
+        ! MMCOMPSITE: where the compensating charge is PUT. The charge itself is
+        ! identical in every case; only the site changes.
+        !   0 = BOND MIDPOINT (original; the only behaviour before this option)
+        !   1 = OUTSIDE ATOM of the cut bond. No basis function of this fragment
+        !       sits there, so the monopole cannot penetrate this fragment's
+        !       density; in effect it adjusts that frontier atom's MM charge.
+        !   2 = INSIDE ATOM of the cut bond, where a Mulliken partition assigns
+        !       the missing share -- but directly on a QM nucleus.
+        !   3 = SPREAD evenly over the fragment's NON-FRONTIER atoms, after
+        !       Giese/York mDC (JCTC 2014, 10, 1086): they fix the frontier
+        !       charges and renormalise the excess onto the remaining atoms.
+        !
+        ! THIS OPTION IS A RECORDED NEGATIVE RESULT. It was added to test whether
+        ! placement could rescue MMCOMP; it cannot, and it is kept only so the
+        ! measurement is reproducible. Error vs full QM, kcal/mol:
+        !
+        !              site 1 out    site 0 mid    site 2 in    site 3 spread
+        !   gly6+w rb4     -377.4         -4.5        +278.8       diverges
+        !   Trp-cage rb4  -4315.0      +2229.4       +7622.9       (not run)
+        !
+        ! Monotonic out->mid->in on both systems, and `qcomp` is constant to
+        ! three decimals across sites -- so the whole ~12000 kcal/mol span on
+        ! Trp-cage is placement alone, four orders of magnitude above the ~1
+        ! kcal/mol target. The bracket also contains the exact answer on both
+        ! systems but at a DIFFERENT crossing point (gly6 at the midpoint,
+        ! Trp-cage between outside and midpoint), so placement is a per-system
+        ! fitted parameter, not a physical choice. Site 1 additionally fails to
+        ! converge (49+ cycles, 49 kcal/mol oscillation) and site 3 diverges.
+        ! Root cause: the missing quantity is the cross-boundary overlap density
+        ! P_ab*S_ab, a distributed signed off-diagonal object. mDC can use
+        ! monopoles because its multipoles are OUTWARD-facing, seen by other
+        ! fragments at multipole-valid range; this one is INWARD-facing, ~1 bohr
+        ! inside the density it acts on, deep in the penetration regime where no
+        ! multipole expansion converges. No choice of site fixes that, and
+        ! MMCOMP never beat plain DnC at equal radius on either system
+        ! (gly6 +0.53 vs -4.47; Trp-cage +19.21 vs +2229).
+        integer :: mmcompsite = 0
         ! DNCCAP: place a hydrogen on every covalent bond that crosses a DnC
         ! subsystem boundary. Route (a) of the MMEMBED accuracy plan. At this
         ! step the caps are geometry only -- built, counted and reported, with
@@ -375,6 +412,7 @@ module quick_method_module
             call MPI_BCAST(self%mmannih,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmredist,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmcomp,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmcompsite,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dnccap,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dnccapop,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dnccapz,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
@@ -579,7 +617,16 @@ module quick_method_module
                     write(io,'("      THIS IS A DIAGNOSTIC: see AI_Checkpoint/06_CAPPING_OPTION.md ")')
                 endif
                 if (self%mmcomp) then
-                    write(io,'("      CUT-BOND COMPENSATION = ON (MMCOMP): missing electrons placed at cut-bond midpoints, per cycle ")')
+                    select case (self%mmcompsite)
+                    case (1)
+                        write(io,'("      CUT-BOND COMPENSATION = ON (MMCOMP): missing electrons on the OUTSIDE ATOM of each cut bond, per cycle ")')
+                    case (2)
+                        write(io,'("      CUT-BOND COMPENSATION = ON (MMCOMP): missing electrons on the INSIDE ATOM of each cut bond, per cycle ")')
+                    case (3)
+                        write(io,'("      CUT-BOND COMPENSATION = ON (MMCOMP): missing electrons SPREAD over non-frontier atoms, per cycle ")')
+                    case default
+                        write(io,'("      CUT-BOND COMPENSATION = ON (MMCOMP): missing electrons placed at cut-bond midpoints, per cycle ")')
+                    end select
                 endif
                 write(io,'("      DELTA DENSITY ACCELERATION = DISABLED (required by MMEMBED) ")')
                 if (self%mmnotrunc) then
@@ -839,6 +886,14 @@ module quick_method_module
             endif
             if (found_keyword(keyWD,'MMREDIST')) self%mmredist=.true.
             if (found_keyword(keyWD,'MMCOMP'))   self%mmcomp=.true.
+            ! MMCOMPSITE implies MMCOMP: a placement site is meaningless without
+            ! the compensation. Guarded on index() rather than found_keyword
+            ! because the latter is a bounded token match and never fires on
+            ! 'MMCOMPSITE=0' (same reason DNCCAPZ is handled this way).
+            if (index(keywd,'MMCOMPSITE') /= 0) then
+                call read(keywd,'MMCOMPSITE', self%mmcompsite)
+                self%mmcomp = .true.
+            endif
             if (found_keyword(keyWD,'DNCCAP'))   self%dnccap=.true.
             ! DNCCAPOP implies DNCCAP: caps in the operator are meaningless
             ! without caps, and found_keyword is a bounded token match, so
@@ -1358,6 +1413,7 @@ module quick_method_module
             self%mmannih = 0           ! no charge annihilation at the cut
             self%mmredist = .false.    ! delete rather than redistribute
             self%mmcomp = .false.      ! no cut-bond electron-count compensation
+            self%mmcompsite = 0        ! compensate at the cut-bond midpoint
             self%dnccap = .false.      ! no subsystem cap hydrogens
             self%dnccapop = .false.    ! caps stay out of the operator (step 4a)
             self%dnccapz = 1.0d0       ! a cap hydrogen is a real hydrogen
@@ -1565,6 +1621,10 @@ module quick_method_module
             if (self%mmcomp .and. .not.self%mmembed) then
                 call PrtWrn(io,"MMCOMP ONLY APPLIES UNDER MMEMBED AND IS IGNORED WITHOUT IT")
                 self%mmcomp = .false.
+            endif
+            if (self%mmcompsite .lt. 0 .or. self%mmcompsite .gt. 3) then
+                call PrtWrn(io,"MMCOMPSITE MUST BE 0 (MIDPOINT), 1 (OUTSIDE ATOM), 2 (INSIDE ATOM) OR 3 (SPREAD); RESET TO 0")
+                self%mmcompsite = 0
             endif
             if (self%mmcomp .and. self%mmnotrunc) then
                 call PrtWrn(io,"MMCOMP WOULD DOUBLE COUNT THE CUT-BOND DENSITY UNDER MMNOTRUNC AND IS IGNORED")

@@ -351,6 +351,7 @@ subroutine mm_embed_comp_potential(itt, nat, insub, sumzq, qcomp, ncomp, ierr)
    use quick_divcon_module, only: dcsub, dcsubn, kshells, kshellf
    use quick_mm_embed_module, only: mm_atom_chg, mm_bond_count, mm_bond_at
    use quick_oei_module, only: attrashell
+   use quick_method_module, only: quick_method
    implicit none
 
    integer, intent(in) :: itt, nat
@@ -361,9 +362,11 @@ subroutine mm_embed_comp_potential(itt, nat, insub, sumzq, qcomp, ncomp, ierr)
    integer, intent(inout) :: ierr
 
    integer :: jx, jx2, a, b, ib, mu, nu, nmax, nsh, i, iish, jjsh, natsave, nextsave, ialloc
+   integer :: nfront, nsite
    double precision :: nin, nout, p, wsum
    double precision, allocatable :: cxyz(:,:), cw(:), xsave(:,:), qsave(:)
    integer, allocatable :: shl(:)
+   logical, allocatable :: isfront(:)
    logical :: hadext
 
    qcomp = 0.0d0
@@ -394,18 +397,35 @@ subroutine mm_embed_comp_potential(itt, nat, insub, sumzq, qcomp, ncomp, ierr)
    enddo
    qcomp = nin + nout - dble(quick_molspec%nelec)
 
-   allocate(cxyz(3,max(nmax,1)), cw(max(nmax,1)), shl(max(nsh,1)), stat=ialloc)
+   ! Sites 0-2 need one slot per cut bond (nmax); site 3 needs one per
+   ! subsystem atom. Allocating the larger covers both without branching.
+   nsite = max(nmax, dcsubn(itt))
+   allocate(cxyz(3,max(nsite,1)), cw(max(nsite,1)), shl(max(nsh,1)), &
+            isfront(max(dcsubn(itt),1)), stat=ialloc)
    if (ialloc /= 0) then
       ierr = 34
       goto 900
    endif
+   isfront = .false.
 
-   ! Cut bonds: inside atom a, outside partner b.
+   ! Cut bonds: inside atom a, outside partner b. The charge is the same in
+   ! every branch; only where it is put changes (quick_method%mmcompsite).
+   ! Sites 0-2 weight each cut bond by its overlap population, because that is
+   ! where the missing density actually is. Site 3 ignores the per-bond split
+   ! and spreads the total over the fragment interior instead.
+   nfront = 0
    do jx = 1, dcsubn(itt)
       a = dcsub(itt,jx)
       do ib = 1, mm_bond_count(a)
          b = mm_bond_at(a,ib)
          if (insub(b)) cycle
+         ! This inside atom has a bond leaving the subsystem, so it is a
+         ! frontier atom. Counted once even with several cut bonds.
+         if (.not.isfront(jx)) then
+            isfront(jx) = .true.
+            nfront = nfront + 1
+         endif
+         if (quick_method%mmcompsite .eq. 3) cycle
          p = 0.0d0
          do mu = quick_basis%first_basis_function(a), quick_basis%last_basis_function(a)
             do nu = quick_basis%first_basis_function(b), quick_basis%last_basis_function(b)
@@ -413,10 +433,37 @@ subroutine mm_embed_comp_potential(itt, nat, insub, sumzq, qcomp, ncomp, ierr)
             enddo
          enddo
          ncomp = ncomp + 1
-         cxyz(1:3,ncomp) = 0.5d0 * (xyz(1:3,a) + xyz(1:3,b))
+         select case (quick_method%mmcompsite)
+         case (1)
+            ! Outside atom: no basis function of this fragment lives there, so
+            ! the monopole cannot penetrate this fragment's density. In effect
+            ! this adjusts that frontier atom's MM charge.
+            cxyz(1:3,ncomp) = xyz(1:3,b)
+         case (2)
+            ! Inside atom: where a Mulliken partition assigns the missing
+            ! share, but directly on a QM nucleus.
+            cxyz(1:3,ncomp) = xyz(1:3,a)
+         case default
+            cxyz(1:3,ncomp) = 0.5d0 * (xyz(1:3,a) + xyz(1:3,b))
+         end select
          cw(ncomp) = max(2.0d0*p, 0.0d0)
       enddo
    enddo
+
+   if (quick_method%mmcompsite .eq. 3) then
+      ! mDC-style: put nothing at the boundary and spread the whole deficit
+      ! evenly over the atoms that are NOT on the frontier, so each site
+      ! carries qcomp/n. Degenerate fragments (every atom on the frontier)
+      ! fall back to spreading over all of them, which is still far gentler
+      ! than concentrating the charge on the cut bonds.
+      do jx = 1, dcsubn(itt)
+         if (isfront(jx) .and. nfront .lt. dcsubn(itt)) cycle
+         ncomp = ncomp + 1
+         cxyz(1:3,ncomp) = xyz(1:3,dcsub(itt,jx))
+         cw(ncomp) = 1.0d0
+      enddo
+   endif
+
    if (ncomp .eq. 0) goto 800
 
    wsum = sum(cw(1:ncomp))
@@ -471,7 +518,7 @@ subroutine mm_embed_comp_potential(itt, nat, insub, sumzq, qcomp, ncomp, ierr)
    endif
 
 800 continue
-   deallocate(cxyz, cw, shl)
+   deallocate(cxyz, cw, shl, isfront)
 900 continue
    do jx = 1, dcsubn(itt)
       insub(dcsub(itt,jx)) = .false.
