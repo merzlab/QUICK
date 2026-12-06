@@ -21,6 +21,7 @@ subroutine getEnergy(isGuess, ierr)
    use quick_uscf_module, only: uscf
    use quick_overlap_module, only: fullx
    use quick_mm_embed_module, only: dnc_check_frag_overlap, dnc_fill_capped_overlap
+   use quick_coulcut_module, only: coulcut_atoms_far
    use quick_dftd3_module, only: calculateDFTD3
    use quick_exception_module, only: RaiseException
 
@@ -215,12 +216,19 @@ subroutine getEnergy(isGuess, ierr)
             do J=I+1,natom+quick_molspec%nextatom
                if(i<=natom .and. j<=natom)then                     ! the atom to atom replusion
                   distance = rootSquare(xyz(1:3,i), xyz(1:3,j), 3)
+                  ! COULCUT: the n-n third of the hard Coulomb cutoff. Dropped
+                  ! at the SAME R as the e-e term (eri.fh) and the n-e term
+                  ! (attrashell.fh) so that the four-way cancellation for a
+                  ! distant neutral group survives truncation.
+                  if (coulcut_atoms_far(distance)) cycle
                   quick_qm_struct%Ecore = quick_molspec%chg(I)*quick_molspec%chg(J)/distance+quick_qm_struct%Ecore
                   elseif(i<=natom .and. j>natom)then                  ! the atom to external point charge replusion
                   distance = rootSquare(xyz(1:3,i), quick_molspec%extxyz(1:3,j-natom), 3)
+                  if (coulcut_atoms_far(distance)) cycle
                   quick_qm_struct%Ecore = quick_molspec%chg(I)*quick_molspec%extchg(J-natom)/distance+quick_qm_struct%Ecore
                   elseif(i>natom .and. j>natom)then                   ! external to external point charge repulsion
                   distance = rootSquare(quick_molspec%extxyz(1:3,i-natom), quick_molspec%extxyz(1:3,j-natom), 3)
+                  if (coulcut_atoms_far(distance)) cycle
                   quick_qm_struct%ECharge = quick_qm_struct%ECharge + &
 
                         quick_molspec%extchg(I-natom)*quick_molspec%extchg(J-natom)/distance

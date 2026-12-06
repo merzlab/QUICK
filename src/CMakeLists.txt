@@ -28,7 +28,7 @@ set(QUICK_MODULES_SOURCES
 	quick_mfcc_module.f90 quick_mfcc_species_module.f90 quick_mfcc_repeat_module.f90 quick_params_module.f90 quick_pb_module.f90
 	quick_scratch_module.f90 quick_scf_module.f90
 	quick_grad_cshell_module.f90 quick_api_module.f90 quick_api_test_module.f90
-	quick_cutoff_module.f90 quick_exception_module.f90 quick_input_parser_module.f90
+	quick_cutoff_module.f90 quick_coulcut_module.f90 quick_exception_module.f90 quick_input_parser_module.f90
 	quick_eri_cshell_module.f90 quick_eri_grad_cshell_module.f90 quick_oei_module.f90
 	quick_dft_module.f90 quick_scf_operator_module.f90 quick_uscf_operator_module.f90
 	quick_uscf_module.f90 quick_sad_guess_module.f90 quick_optimizer_module.f90

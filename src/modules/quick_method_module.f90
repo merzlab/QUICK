@@ -251,6 +251,23 @@ module quick_method_module
         logical :: isDefaultCutoff         = .true.
         double precision :: DNCRB          = 7.0d0    ! buffer region size in DIVCON
         double precision :: DNCRB2         = 0.0d0    ! buffer region 2 size in DIVCON
+        ! COULCUT: hard distance cutoff (Angstrom) on the Coulomb interaction
+        ! between charge distributions. 0 = off (the default), which leaves
+        ! every Coulomb term exactly as before.
+        !
+        ! This is NOT the same thing as `cutoff=`. That one screens on the
+        ! Schwarz magnitude bound sqrt((IJ|IJ))*sqrt((KL|KL)), which is
+        ! independent of the bra-ket separation and so never decays with
+        ! distance -- which is precisely why the two-electron term stays
+        ! O(N^2) however tight `cutoff=` is made. COULCUT supplies the
+        ! distance screen that is missing, making the Coulomb work O(N).
+        !
+        ! All three Coulomb components (e-e, n-e, n-n) are truncated at the
+        ! same R; truncating only e-e leaves the unbalanced nuclear
+        ! attraction and is catastrophic, not approximate. Full derivation,
+        ! the cancellation argument and the known residual are in
+        ! quick_coulcut_module.f90.
+        double precision :: coulcut        = 0.0d0
         ! Contact cutoff (Angstrom) for MFCC connection terms: residues at least
         ! three apart in sequence that approach within this distance get an extra
         ! correction block. Hydrogen bond range by default.
@@ -447,6 +464,7 @@ module quick_method_module
             call MPI_BCAST(self%OWNfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%DNCRB,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%DNCRB2,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%coulcut,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%MFCCCUT,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
 
             !mpi variables for libxc implementation
@@ -776,6 +794,11 @@ module quick_method_module
             write (io,'("      MATRIX ELEMENTS        = ",E10.3)') self%DMCutoff
             write (io,'("      BASIS FUNCTION         = ",E10.3)') self%basisCutoff
             write (io,'("      NEAR-LINEAR DEPENDENCY = ",E10.3)') self%overlapCutoff
+            if (self%coulcut .gt. 0.0d0) then
+                write (io,'("      COULOMB DISTANCE (A)   = ",F10.3," (COULCUT)")') self%coulcut
+                write (io,'("        e-e, n-e and n-n Coulomb are ALL truncated at this R.")')
+                write (io,'("        This is a distance screen; `cutoff=` is a magnitude screen.")')
+            endif
             if (self%grad) then
                 write (io,'("      GRADIENT CUTOFF  = ",E10.3)') self%gradCutoff
             endif
@@ -1221,6 +1244,13 @@ module quick_method_module
                 self%isDefaultDNCRB2 = .false.
             endif
 
+            ! Hard distance cutoff on the Coulomb interaction. Plain index()
+            ! rather than found_keyword: the latter is a bounded token match
+            ! and never fires on 'COULCUT=10.0' (same trap as DNCCAPZ).
+            if (index(keywd,'COULCUT') /= 0) then
+                call read(keywd,'COULCUT', self%coulcut)
+            endif
+
             ! Contact cutoff for the MFCC connection terms
             if (index(keywd,'MFCCCUT') /= 0) then
                 call read(keywd,'MFCCCUT', self%MFCCCUT)
@@ -1422,6 +1452,7 @@ module quick_method_module
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
+            self%coulcut = 0.0d0       ! no hard Coulomb distance cutoff
 
             self%iscf = 200
             self%iscf_sad = 200
@@ -1625,6 +1656,20 @@ module quick_method_module
             if (self%mmcompsite .lt. 0 .or. self%mmcompsite .gt. 3) then
                 call PrtWrn(io,"MMCOMPSITE MUST BE 0 (MIDPOINT), 1 (OUTSIDE ATOM), 2 (INSIDE ATOM) OR 3 (SPREAD); RESET TO 0")
                 self%mmcompsite = 0
+            endif
+
+            ! COULCUT is discontinuous in the nuclear coordinates: the energy
+            ! jumps as an atom crosses R. That is harmless for a single-point
+            ! energy and wrong for anything that differentiates the energy,
+            ! so refuse it rather than silently return bad forces.
+            if (self%coulcut .gt. 0.0d0) then
+                if (self%grad .or. self%opt) then
+                    call PrtWrn(io,"COULCUT IS DISCONTINUOUS IN THE NUCLEAR COORDINATES AND IS IGNORED FOR GRADIENT AND OPTIMIZATION RUNS")
+                    self%coulcut = 0.0d0
+                else if (self%coulcut .lt. 1.0d0) then
+                    call PrtWrn(io,"COULCUT BELOW 1 ANGSTROM WOULD CUT BONDED PAIRS; IGNORED")
+                    self%coulcut = 0.0d0
+                endif
             endif
             if (self%mmcomp .and. self%mmnotrunc) then
                 call PrtWrn(io,"MMCOMP WOULD DOUBLE COUNT THE CUT-BOND DENSITY UNDER MMNOTRUNC AND IS IGNORED")

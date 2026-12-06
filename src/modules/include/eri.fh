@@ -198,6 +198,9 @@ subroutine get_cshell_eri(II_arg)
 #endif
     use quick_basis_module, only: jshell, Ycutoff, cutmatrix, dnmax
    use quick_method_module, only: quick_method
+   ! COULCUT: hard distance screen on the Coulomb interaction. Inactive on
+   ! every ordinary run, where the only cost is one logical test.
+   use quick_coulcut_module, only: coulcut_active, coulcut_quartet_far
 
    implicit none
 
@@ -212,6 +215,13 @@ subroutine get_cshell_eri(II_arg)
       testtmp = Ycutoff(II,JJ)
       do KK = II,jshell
          do LL = KK,jshell
+
+          ! COULCUT: drop the quartet when the bra and ket charge
+          ! distributions are more than R apart. Placed BEFORE the Schwarz
+          ! test because it is the cheaper of the two and rejects far more.
+          if (coulcut_active) then
+             if (coulcut_quartet_far(II, JJ, KK, LL)) cycle
+          endif
 
           cutoffTest = testtmp * Ycutoff(KK,LL)
           if (cutoffTest .gt. quick_method%integralCutoff) then
@@ -257,6 +267,7 @@ subroutine get_cshell_eridc(II_arg)
    use quick_mm_embed_module, only: mm_active_frag, mm_shell_in_frag, &
                                     mm_pair_active, mm_quartet_shares_frag, &
                                     mm_dist_active, mm_quartet_within_R
+   use quick_coulcut_module, only: coulcut_active, coulcut_quartet_far
    use quick_basis_module, only: quick_basis
    implicit none
 
@@ -278,6 +289,12 @@ subroutine get_cshell_eridc(II_arg)
           if (mm_active_frag .gt. 0) then
              if (.not.(mm_shell_in_frag(II) .and. mm_shell_in_frag(JJ) .and. &
                        mm_shell_in_frag(KK) .and. mm_shell_in_frag(LL))) cycle
+          endif
+
+          ! COULCUT: same distance screen as the plain path above. This is
+          ! the DnC driver, so it is the one that matters for the method.
+          if (coulcut_active) then
+             if (coulcut_quartet_far(II, JJ, KK, LL)) cycle
           endif
 
           ! MMPAIR screen: keep the quartet only when all four atoms share

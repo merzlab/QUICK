@@ -16,6 +16,11 @@ subroutine attrashell(IIsh, JJsh)
    use quick_molspec_module, only: quick_molspec, xyz
 #if defined (OEI)
    use quick_molspec_module, only: natom
+   ! COULCUT: the n-e half of the hard Coulomb distance cutoff. Must be
+   ! truncated at the SAME R as the e-e term in eri.fh, or the cancellation
+   ! between nuclear attraction and electron repulsion for a distant neutral
+   ! group is destroyed. See quick_coulcut_module.f90.
+   use quick_coulcut_module, only: coulcut_active, coulcut_pair_atom_far
 #endif
    use quick_overlap_module, only: gpt, opf, overlap_core
    use quick_constants_module, only : Pi
@@ -100,6 +105,11 @@ subroutine attrashell(IIsh, JJsh)
                 Cy=quick_molspec%extxyz(2,iatom-natom)
                 Cz=quick_molspec%extxyz(3,iatom-natom)
                 Z=-quick_molspec%extchg(iatom-natom)
+              endif
+              ! COULCUT n-e screen. Applied to real nuclei and external point
+              ! charges alike, because getEnergy's n-n loop truncates both.
+              if (coulcut_active) then
+                if (coulcut_pair_atom_far(IIsh, JJsh, Cx, Cy, Cz)) cycle
               endif
 #endif
                 ! Calculate the last term of Obara--Saika Eqn A21

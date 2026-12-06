@@ -21,6 +21,7 @@ subroutine read_job_and_atom(ierr)
    use quick_api_module, only: quick_api
    use quick_exception_module, only: RaiseException
    use quick_input_parser_module, only: index_keyword, found_keyword
+   use quick_coulcut_module, only: coulcut_init
 #ifdef CEW
    use quick_cew_module, only: quick_cew, print
 #endif
@@ -70,6 +71,10 @@ subroutine read_job_and_atom(ierr)
 
       call read(quick_qm_struct,keyWD)  ! read qm struct from Keyword
       call check(quick_method,iOutFile,ierr) ! check the correctness
+      ! COULCUT: convert the Angstrom keyword to the internal bohr^2 test.
+      ! Must run AFTER check(), which is what zeroes coulcut for gradient and
+      ! optimisation runs, so an unsupported run really does get R = off.
+      call coulcut_init()
       call print(quick_method,iOutFile,ierr) ! then print method
     
       ! read basis file
