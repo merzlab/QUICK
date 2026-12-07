@@ -11,7 +11,8 @@ subroutine electdiisdc(jscf,ierr)
      use quick_constants_module, only: AU_TO_EV
      use quick_size_module, only: MIN_SCF
      use quick_divcon_module, only: np, nbasisdc, ODCSub, XDCSub, coDCSub, coDCSubtran, eValDCSub, &
-                                    ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp, nElecMP2Sub
+                                    ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp, nElecMP2Sub, &
+                                    mpi_dc_fragn, mpi_dc_frag, NNMax
      use quick_basis_module, only: nbasis
      use quick_method_module, only: quick_method, adjust_Cutoff
      use quick_molspec_module, only: quick_molspec
@@ -97,6 +98,9 @@ subroutine electdiisdc(jscf,ierr)
    ! that dead branch is ever revived.
    integer :: natt, iDataFile
    character(len=80) :: dataFileName = ''
+   integer :: myrank, ifrag
+   ! TEMPORARY: checksums for the DBGDC diagnostic below. Delete with it.
+   double precision :: dbg_osum, dbg_odc, dbg_evl
 
    !---------------------------------------------------------------------------
    ! The purpose of this subroutine is to utilize Pulay's accelerated
@@ -164,8 +168,10 @@ subroutine electdiisdc(jscf,ierr)
      !-------------- END MPI / ALL NODE -----------
 #endif
 
+   myrank = 0
 #ifdef MPIV
      if (bMPI) then
+        myrank =quick_comm_rank
         ! dnc_scf_operator.f90's MPI_REDUCE of quick_qm_struct%o lands the
         ! fully-summed operator on master only (MPI_REDUCE, not Allreduce);
         ! every other rank is left holding its own local, partial
@@ -183,6 +189,7 @@ subroutine electdiisdc(jscf,ierr)
         call MPI_BCAST(quick_qm_struct%E,nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%integralCutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%primLimit,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+        call MPI_BCAST(Xdcsub,np*NNMax*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BARRIER(quick_comm,quick_mpi_error)
      endif
 #endif
@@ -585,6 +592,14 @@ if (.not.diisoff .and. .not.quick_method%densdiis) then
       RECORD_TIME(timer_end%TDII)
 
 endif
+   endif
+   ! if (master)
+
+#ifdef MPIV
+   if (bMPI .and. .not.(quick_method%mmembed .and. quick_method%mmscope .eq. 1)) then
+      call MPI_BCAST(quick_qm_struct%o,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
+   endif
+#endif
 
       !-----------------------------------------------
       ! 8) Diagonalize the operator matrix to form a new density matrix.
@@ -610,12 +625,14 @@ endif
          ! Only MMSUBSYS fills ODCSub itself (inside scf_operatordc). The pair
          ! and distance boundaries leave a global operator to slice, exactly as
          ! plain DnC does.
+         ! Sliced for exactly the fragments this rank will diagonalize below,
+         ! using the same myrank convention as that loop. Odivided_frag takes
+         ! the list as an argument so the two cannot drift apart: picking the
+         ! fragments from quick_comm_rank inside the slicer while the loop
+         ! here picks them from myrank leaves every fragment of rank 0's share
+         ! unsliced (and every one of rank r's share undiagonalized) on any
+         ! path that sets bMPI = .false. without resetting the rank.
          if (.not.(quick_method%mmembed .and. quick_method%mmscope .eq. 1)) call Odivided
-
-         !--------------------------------------------
-         ! recover basis number
-         !--------------------------------------------
-         nbasissave=nbasis
 
       !============================================
       ! Now begin to diag O of subsystems:
@@ -624,11 +641,28 @@ endif
 
       Ttmp=0.0d0
 
-      do itt = 1, np
+#ifdef MPIV
+      ! DC-MP2 is the one consumer that reads these for EVERY subsystem rather
+      ! than just the ones this rank solved: calmp2divcon.f90:71 takes
+      ! COdcsub(:,:,itt) and :395 takes eValDCSub(itt,:) over do itt=1,np.
+      ! Zero them so the sum-reduction after the loop is exact -- each rank
+      ! writes a disjoint set of itt slices, so MPI_SUM reassembles the whole
+      ! table. Only done when MP2 was actually requested: COdcsub is
+      ! NNMax^2*np and this is per SCF cycle, so it is the one place where
+      ! distributing the diagonalization costs communication instead of
+      ! saving it.
+      if (bMPI .and. (quick_method%MP2 .or. quick_method%DCMP2only)) then
+         eValDCSub(:,:) = 0.0d0
+         coDCSub(:,:,:) = 0.0d0
+      endif
 
-
+      do ifrag=1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
+      do itt=1,np
+#endif
          ! pass value for convience reason
-         nbasis=nbasisdc(itt)    ! basis set for fragment
+         !nbasis=nbasisdc(itt)    ! basis set for fragment
 
          allocate(Odcsubtemp(nbasisdc(itt),nbasisdc(itt)))
          allocate(Xdcsubtemp(nbasisdc(itt),nbasisdc(itt)))
@@ -731,15 +765,48 @@ endif
          if (allocated(holddc)) deallocate(holddc)
       enddo
 
+#ifdef MPIV
+      ! Reassemble the two tables DC-MP2 reads for every subsystem. Everything
+      ! else written in the loop above (ODCSub, coDCSubtran) is only ever read
+      ! back for the fragments the writing rank owns, so it is deliberately
+      ! left distributed.
+      ! Must stay paired with the zeroing before the loop. With the zeroing
+      ! active and these commented out, eValDCSub and coDCSub are wiped and
+      ! then only ever refilled for the fragments each rank owns, so
+      ! calmp2divcon reads zeros for every other subsystem.
+      if (bMPI .and. (quick_method%MP2 .or. quick_method%DCMP2only)) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
+               mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, coDCSub, NNMax*NNMax*np, &
+               mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+      endif
+
+      ! TEMPORARY DIAGNOSTIC (stage 3 of 3) -- delete once the parallel DnC
+      ! SCF matches. See the DBGDC block before the loop for how to read it.
+      if (quick_method%debug) then
+#ifdef MPIV
+         do ifrag=1, mpi_dc_fragn(myrank)
+            itt = mpi_dc_frag(myrank, ifrag)
+#else
+         do itt=1,np
+#endif
+            dbg_evl = 0.0d0
+            do I=1,nbasisdc(itt)
+               dbg_evl = dbg_evl + abs(evaldcsub(itt,I))
+            enddo
+            write(ioutfile,'("DBGDC cyc",i4," frag",i6," EVL ",es22.14)') jscf, itt, dbg_evl
+         enddo
+         call flush(ioutfile)
+      endif
+#endif
+
       quick_scratch%hold(:,:) = quick_qm_struct%dense(:,:)
 
-      nbasis=nbasissave
+      !nbasis=nbasissave
       !--------------------------------------------
       ! Next step is to calculate fermi energy and renormalize
       ! the density matrix
       !--------------------------------------------
-   endif
-   ! end if (master)
 
    call fermiSCF(efermi,jscf,fermi_ok)
 
@@ -850,7 +917,13 @@ endif
       ! The assigment of nelecmp2sub is essential for correct work
       ! of DC-MP2 calculations
       if(quick_method%MP2)then
-         do itt=1,np
+#ifdef MPIV
+      nelecmp2sub(:)=0
+      do ifrag=1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
+      do itt=1,np
+#endif
             natt=0
             do k=1,nbasisdc(itt)
                if (evaldcsub(itt,k).lt.efermi(1)) then
@@ -859,6 +932,11 @@ endif
             enddo
             nelecmp2sub(itt)=natt*2
          enddo
+#ifdef MPIV
+      if (bMPI) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, nelecmp2sub, np, mpi_integer, MPI_SUM, quick_comm, IERROR)
+      endif
+#endif
       endif
 
 
@@ -1042,23 +1120,25 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
                         emax, emin, etoler, etotal, fermitemp, temp, &
                         temp1, temp2, tempk
    integer :: i, ii, iblockatom, imax, imin, itemp, itt, ittmax, ittmin, j, &
-              jblockatom, jj, jtemp, jtt, jtt2, k, kstart1, kstart2, maxit, niter, &
-              ifrag
+              jblockatom, jj, jtemp, jtt, jtt2, k, kstart1, kstart2, maxit, niter
 
    ! Ef-independent weights of the factorized electron count, and the
    ! per-subsystem scratch used to build them. See the block below.
    double precision, allocatable :: gksub(:,:), aloc(:,:), bloc(:,:), cloc(:,:)
    double precision :: wocc
-   integer :: nnmaxl, ntt, alloc_stat, myrank, ierror, isub
+   integer :: nnmaxl, ntt, alloc_stat, myrank, ierror, ifrag, isub
+   ! (value,index) pairs for the MINLOC/MAXLOC reduction of the Fermi bracket.
+   double precision :: ebuf_in(2), ebuf_out(2)
 
    myrank = 0
 #ifdef MPIV
    if (bMPI) then
       myrank =quick_comm_rank
       call MPI_BCAST(quick_qm_struct%s,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
-      call MPI_BCAST(eValDCSub,np*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
-      call MPI_BCAST(coDCSub,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
-      call MPI_BCAST(coDCSubtran,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
+!     already on each process
+!      call MPI_BCAST(eValDCSub,np*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
+!      call MPI_BCAST(coDCSub,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
+!      call MPI_BCAST(coDCSubtran,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
       call MPI_BARRIER(quick_comm,quick_mpi_error)
    endif
 #endif
@@ -1086,7 +1166,18 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! genuinely broken operator.
    ittmin = 0
    ittmax = 0
+   ! Scanned over this rank's own subsystems only, because the diagonalization
+   ! in electdiisdc is split across ranks and eValDCSub holds valid entries
+   ! only for the fragments this rank solved. The two ends are reduced below.
+   ! Running this as do itt=1,np instead reads other ranks' stale (or on the
+   ! first cycle uninitialised) eigenvalues into the bracket, which is silent:
+   ! the bisection still converges, just onto the wrong Fermi level.
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
    do itt=1,np
+#endif
       imin = 1!nelecdcsub(itt)/2
       imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
 !      if(mod(nelecdcsub(itt),2).eq.1)imax = nelecdcsub(itt)/2+2
@@ -1099,6 +1190,26 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          ittmax = itt
       endif
    enddo
+
+#ifdef MPIV
+   if (bMPI) then
+      ! MINLOC/MAXLOC rather than plain MIN/MAX so the subsystem index that
+      ! owns each end survives the reduction -- that index is the whole point
+      ! of the implausible-eigenvalue warning below, and a rank-local one
+      ! would name a fragment that is not the global extremum.
+      ebuf_in(1) = emin
+      ebuf_in(2) = dble(ittmin)
+      call MPI_ALLREDUCE(ebuf_in, ebuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MINLOC, quick_comm, IERROR)
+      emin   = ebuf_out(1)
+      ittmin = nint(ebuf_out(2))
+
+      ebuf_in(1) = emax
+      ebuf_in(2) = dble(ittmax)
+      call MPI_ALLREDUCE(ebuf_in, ebuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MAXLOC, quick_comm, IERROR)
+      emax   = ebuf_out(1)
+      ittmax = nint(ebuf_out(2))
+   endif
+#endif
 
    ! A valence basis cannot produce orbital energies of this size. In STO-3G the
    ! deepest core is about -90 Hartree (sulfur 1s) and the highest virtual only a

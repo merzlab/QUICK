@@ -17,11 +17,11 @@
 ! Frag or residue will read from pdb file. Some refine will
 ! do in future so we can get rid of pdb file.
 ! note: pdb file must contain the same information with in file
-! 
+!
 ! Xiao He 07/12/2008 Reset the allocatable arrays
 !
 !
-! Please send all comment or queries to 
+! Please send all comment or queries to
 ! miao@qtp.ufl.edu
 !-------------------------------------------------------
 !
@@ -139,7 +139,7 @@ subroutine inidivcon(natomsaved)
 
      !----------------------------------------------
      ! Read Moleculer information. The residue information also can be read from the pdb file.
-     !----------------------------------------------        
+     !----------------------------------------------
      if (quick_method%ifragbasis.eq.2) then
         ! Only ATOM/HETATM records are coordinate records. Skip everything
         ! else (COMPND, AUTHOR, REMARK, TER, CONECT, ...) so that PDB files
@@ -208,7 +208,7 @@ subroutine inidivcon(natomsaved)
         rbuffer2=0.0d0
         np=quick_molspec%nNonHAtom            ! Non-H Atom basis
      case (4)
-        rbuffer1=0.0d0          ! For OWNFRAG buffer is extracted from BUFFER.DNC file,         
+        rbuffer1=0.0d0          ! For OWNFRAG buffer is extracted from BUFFER.DNC file,
         rbuffer2=0.0d0          ! which means rbuffer1 and rbuffer2 are not used
 
       ! For OWNFRAG number of fragments is defined
@@ -228,7 +228,7 @@ subroutine inidivcon(natomsaved)
 
      ! Assign rbuffer1 to DNCRB, if size of buffer is expicitly specified by user
      if (quick_method%isDefaultDNCRB .eqv. .false.) then
-        rbuffer1 = quick_method%DNCRB  
+        rbuffer1 = quick_method%DNCRB
      else
         rbuffer1 = rbuffer1
      endif
@@ -246,7 +246,7 @@ subroutine inidivcon(natomsaved)
      ! subsystems and lower it; the surviving count is reported as "Total Frag"
      ! once the core and buffer table has been rebuilt.
      write(iOutfile,'("NUMBER OF FRAG (BEFORE ELIMINATION)=",i3)') np
- 
+
      ! RBuffer is not used when OWNFRAG is on.
      ! All atoms are defined by user input.
 
@@ -365,9 +365,9 @@ subroutine inidivcon(natomsaved)
      ! selectN indicates no. of N
      !---------------------------------------------------------------
 
-     ! If OWNFRAG is used this section of code is skipped     
+     ! If OWNFRAG is used this section of code is skipped
      if(quick_method%ifragbasis.lt.4) then
-   
+
      j2=1
      selectN(1)=1
 
@@ -389,7 +389,7 @@ subroutine inidivcon(natomsaved)
               j2=j2+1
               selectN(j2)=i
            endif
-        else if(quick_method%ifragbasis.eq.3) then       
+        else if(quick_method%ifragbasis.eq.3) then
            if(quick_molspec%iattype(i).ne.1) then     ! Atom-based method
               j2=j2+1
               selectN(j2)=i
@@ -401,7 +401,7 @@ subroutine inidivcon(natomsaved)
      enddo
 
      ! Mark the last atom as the last N atom even it was not
-     selectN(j2+1)=natomt+1 
+     selectN(j2+1)=natomt+1
 
      do i=1,j2+1
         selectNN(i)=selectN(i)
@@ -471,7 +471,7 @@ subroutine inidivcon(natomsaved)
         enddo
      enddo
 
-     !-----------------------------------------------------------------         
+     !-----------------------------------------------------------------
      ! generates all the buffer atoms
      !#################################################################
      ! dcbuffer1n stands for the buffer atom number for fragment i  r < rbuffer1
@@ -506,7 +506,7 @@ subroutine inidivcon(natomsaved)
      enddo
     ! The assigment of core and buffer as defined above is skiped
     ! when OWNFRAG is used. Extracted from CORE.DNC and BUFFER.DNC files instead.
-     else 
+     else
      write(ioutfile,*) '  '
      write(iOutfile,*) 'Reading fragments from CORE.DNC and BUFFER.DNC files'
      write(ioutfile,*) '  '
@@ -514,24 +514,24 @@ subroutine inidivcon(natomsaved)
 
     ! Read CORE.DNC and BUFFER.DNC only if OWNFRAG is used
     if(quick_method%ifragbasis.eq.4) then
-    
-    ! Assigment of core in OWNFRAG 
+
+    ! Assigment of core in OWNFRAG
     open (10, file = 'CORE.DNC',access="sequential", form="formatted")
-     
+
     do i=1,np
      read (10, '( *(i3) )' ) incore
-        dccoren(i)=0     
+        dccoren(i)=0
         do j=1,ownmax
            if (incore(j).ne.0) then
            dccore(i,j)=incore(j)
            dccoren(i)=dccoren(i)+1
            endif
-        enddo 
+        enddo
      rewind (20)
     enddo
     close (10)
 
-    ! Assigment of buffer in OWNFRAG 
+    ! Assigment of buffer in OWNFRAG
     open (10, file = 'BUFFER.DNC',access="sequential", form="formatted")
 
     do i=1,np
@@ -548,11 +548,11 @@ subroutine inidivcon(natomsaved)
     close (10)
     endif
 
-     !-----------------------------------------------------------------         
+     !-----------------------------------------------------------------
      ! Now combine core and buffer regions to generate subsystems
      !#################################################################
-     ! dcsubn stands for subsystem atom number for fragment i  
-     ! dcsub  stands for subsystem atom for fragment i 
+     ! dcsubn stands for subsystem atom number for fragment i
+     ! dcsub  stands for subsystem atom for fragment i
      !-----------------------------------------------------------------
      do i=1,np
         dcsubn(i)=0
@@ -579,7 +579,7 @@ subroutine inidivcon(natomsaved)
 
      !-----------------------------------------------------------------
      ! Now we are going to make an important step, which we called elimination.
-     ! bEliminate is the flag to indicate if it will be taken. 
+     ! bEliminate is the flag to indicate if it will be taken.
      ! We will eliminate some embedded subsystem to save calculation cost and avoid
      ! double calculation.
      !-----------------------------------------------------------------
@@ -942,8 +942,8 @@ subroutine inidivcon(natomsaved)
         call PrtLab(linetmp,dccoren(i),Ftmp)
         call EffChar(linetmp,1,20,k1,k2)
         write(iOutfile,'(2x,a)',advance="no") linetmp(k1:k1+15)
-        write(iOutfile,'(i4)',advance="no") dccoren(i)         
-        Ftmp(1:dcbuffer1n(i))=dcbuffer1(i,1:dcbuffer1n(i))       
+        write(iOutfile,'(i4)',advance="no") dccoren(i)
+        Ftmp(1:dcbuffer1n(i))=dcbuffer1(i,1:dcbuffer1n(i))
         call PrtLab(linetmp,dcbuffer1n(i),Ftmp)
         call EffChar(linetmp,1,20,k1,k2)
         write(iOutfile,'(7x,a)',advance="no") linetmp(k1:k1+15)
@@ -1028,11 +1028,11 @@ subroutine inidivcon(natomsaved)
      do i=1,np
         do j=1,dccoren(i)
            itemp=dccore(i,j)
-           do j2=1,dccoren(i) 
+           do j2=1,dccoren(i)
               jtemp=dccore(i,j2)
-              dcoverlap(itemp,jtemp)=dcoverlap(itemp,jtemp)+1 
+              dcoverlap(itemp,jtemp)=dcoverlap(itemp,jtemp)+1
            enddo
-           do j2=1,dcbuffer1n(i) 
+           do j2=1,dcbuffer1n(i)
               jtemp=dcbuffer1(i,j2)
               dcoverlap(itemp,jtemp)=dcoverlap(itemp,jtemp)+1
               dcoverlap(jtemp,itemp)=dcoverlap(jtemp,itemp)+1
@@ -1313,7 +1313,7 @@ end subroutine inidivcon
 !*******************************************************
 ! Onedivided
 !-------------------------------------------------------
-! To get O matrix from D&C 
+! To get O matrix from D&C
 !
 
 subroutine Onedivided
@@ -1349,7 +1349,7 @@ end subroutine Onedivided
 !*******************************************************
 ! Xdivided
 !-------------------------------------------------------
-! To get X matrix from D&C 
+! To get X matrix from D&C
 !
 subroutine Xdivided
   use quick_divcon_module, only: np, dcsubn, dcsub, XDCSub
@@ -1382,17 +1382,31 @@ end subroutine Xdivided
 !*******************************************************
 ! Odivided
 !-------------------------------------------------------
-! To get O matrix from D&C 
+! To get O matrix from D&C
 !
 
 subroutine Odivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, ODCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, ODCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+     use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+#ifdef MPIV
+   integer :: ifrag, myrank
+   myrank = 0
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1401,7 +1415,7 @@ subroutine Odivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Odcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1,& 
+                 Odcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
                         kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
                       =quick_qm_struct%o(itemp,jtemp)
               enddo
@@ -1417,7 +1431,7 @@ end subroutine Odivided
 !*******************************************************
 ! Obdivided
 !-------------------------------------------------------
-! To get O matrix from D&C 
+! To get O matrix from D&C
 !
 
 subroutine OBdivided
@@ -1452,7 +1466,7 @@ end subroutine OBdivided
 !*******************************************************
 ! pdcdivided
 !-------------------------------------------------------
-! pdc model for D&C 
+! pdc model for D&C
 !
 subroutine Pdcdivided
   use quick_divcon_module, only: np, dcsubn, dcsub, PDCSub
@@ -1486,7 +1500,7 @@ end subroutine Pdcdivided
 !*******************************************************
 ! pbdcdivided
 !-------------------------------------------------------
-! pbdc model for D&C 
+! pbdc model for D&C
 !
 subroutine PBdcdivided
   use quick_divcon_module, only: np, dcsubn, dcsub, PBDCSub
@@ -1521,7 +1535,7 @@ end subroutine PBdcdivided
 !*******************************************************
 ! divideS
 !-------------------------------------------------------
-! To get S matrix from D&C 
+! To get S matrix from D&C
 !
 subroutine divideS
   use quick_divcon_module, only: np, dcsubn, dcsub, SMatrixDCSub
@@ -1539,7 +1553,7 @@ subroutine divideS
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Smatrixdcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1, & 
+                 Smatrixdcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
                     kstart2+jtemp-quick_basis%first_basis_function(j2)+1)=quick_qm_struct%s(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1553,7 +1567,7 @@ end subroutine divideS
 !*******************************************************
 ! divideX
 !-------------------------------------------------------
-! To get X matrix from D&C (new_method) 
+! To get X matrix from D&C (new_method)
 !
 
 subroutine divideX
@@ -1581,7 +1595,7 @@ subroutine divideX
 
   do Itt=1,np
 
-     ! XIAO HE reconsider              
+     ! XIAO HE reconsider
 
      nbasis=nbasisdc(itt)
 
