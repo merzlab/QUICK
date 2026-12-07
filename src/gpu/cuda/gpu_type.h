@@ -302,7 +302,7 @@ struct gpu_simulation_type {
     QUICKDouble *gccoeff;
     QUICKDouble *cons;
     QUICKDouble *gcexpo;
-    unsigned char *KLMN;
+    int *KLMN;
     int prim_total;
     int *prim_start;
 
@@ -434,7 +434,7 @@ struct gpu_basis_type {
     gpu_buffer_type<QUICKDouble> *weightedCenterZ;            // 4-dimension one
     gpu_buffer_type<QUICKDouble> *cons;
     gpu_buffer_type<QUICKDouble> *gcexpo;
-    gpu_buffer_type<unsigned char> *KLMN;
+    gpu_buffer_type<int> *KLMN;
     gpu_buffer_type<QUICKDouble> *Apri;
     gpu_buffer_type<QUICKDouble> *Kpri;
     gpu_buffer_type<QUICKDouble> *PpriX;

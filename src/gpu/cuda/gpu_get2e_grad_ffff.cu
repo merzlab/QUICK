@@ -303,7 +303,7 @@ void getGrad_ffff(_gpu_type gpu)
 
     for (int i = 0; i < ERI_GRAD_FFFF_TPB; i++) {
         char_ptr_buffer[i] = gpu->gpu_sim.mpi_bcompute;
-        char_ptr_buffer[ERI_GRAD_FFFF_TPB + i] = gpu->gpu_sim.KLMN;
+        int_ptr_buffer[ERI_GRAD_FFFF_TPB + i] = gpu->gpu_sim.KLMN;
     }
 
     for (int i = 0; i < ERI_GRAD_FFFF_TPB; i++) {
