@@ -129,11 +129,13 @@ contains
       use quick_shellpair_module, only: quick_spl
       use quick_molspec_module, only: natom, xyz
       use quick_calculated_module, only: quick_qm_struct
+      use quick_mpi_module, only: master
       integer, intent(inout) :: ierr
 
       integer :: p, ii, jj, mu, nu, iao, a, b, c, k, ax, ay
       integer(int64) :: naop, o
       double precision :: r
+      double precision, allocatable :: mtmp(:)
       integer :: ksafe_i, tree_i
 
       if (cfmm_ready) return
@@ -190,8 +192,12 @@ contains
          naop = naop + na(p)*nb(p)
       enddo
 
-      ! moments about the home atom, and the extents
-      allocate(mom(ncomp, naop), ext(natom))
+      ! moments about the home atom, and the extents. Only the master
+      ! computes the far field (cfmm_jfar), so only the master keeps the
+      ! moments; the other MPI ranks need just the extents (for the near
+      ! lists) and compute each pair's moments into a scratch vector.
+      allocate(ext(natom), mtmp(ncomp))
+      if (master) allocate(mom(ncomp, naop))
       ext = 0.0d0
       s_check = 0.0d0
       s_max = 0.0d0
@@ -202,13 +208,15 @@ contains
             do iao = 1, na(p)
                mu = afirst(p) + iao - 1
                o = aoff(p) + (b-1)*na(p) + iao
-               call ao_pair_moments(mu, nu, xyz(:,a), mom(:,o), r)
+               call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r)
+               if (master) mom(:,o) = mtmp
                ext(a) = max(ext(a), r)
-               s_check = max(s_check, abs(mom(1,o) - quick_qm_struct%s(max(mu,nu),min(mu,nu))))
+               s_check = max(s_check, abs(mtmp(1) - quick_qm_struct%s(max(mu,nu),min(mu,nu))))
                s_max = max(s_max, abs(quick_qm_struct%s(max(mu,nu),min(mu,nu))))
             enddo
          enddo
       enddo
+      deallocate(mtmp)
 
       allocate(binom(0:cfmm_lmax,0:cfmm_lmax))
       binom = 0.0d0
@@ -594,14 +602,19 @@ contains
 
    !------------------------------------------------------------------
    ! Far-field J from the density dense, truncated at total order lt
-   ! (lt <= cfmm_lmax). jfar is dense nbasis x nbasis, both triangles.
+   ! (lt <= cfmm_lmax), both triangles. Default: jfar is overwritten
+   ! (zero outside the pair list). With add = .true. the far field is
+   ! added into jfar (e.g. the Fock matrix itself), each element once, so
+   ! no separate nbasis x nbasis matrix is needed. Master only (the other
+   ! MPI ranks keep no moments).
    !------------------------------------------------------------------
-   subroutine cfmm_jfar(dense, lt, jfar)
+   subroutine cfmm_jfar(dense, lt, jfar, add)
       use quick_shellpair_module, only: quick_spl
       use quick_molspec_module, only: natom, xyz
       double precision, intent(in) :: dense(:,:)
       integer, intent(in) :: lt
-      double precision, intent(out) :: jfar(:,:)
+      double precision, intent(inout) :: jfar(:,:)
+      logical, intent(in), optional :: add
 
       double precision, allocatable :: q(:,:), v(:,:), qn(:,:)
       logical, allocatable :: hasnear(:)
@@ -609,7 +622,9 @@ contains
       integer :: p, a, b, ia, ib, mu, nu, nc, n, k, top
       integer(int64) :: o
       double precision :: f, val
+      logical :: addmode
 
+      if (.not. allocated(mom)) error stop 'cfmm_jfar: no multipole moments on this rank'
       nc = (lt+1)*(lt+2)*(lt+3)/6
       allocate(q(nc,natom), v(nc,natom))
 
@@ -702,7 +717,9 @@ contains
          call cfmm_mark_clear()
       endif
 
-      jfar = 0.0d0
+      addmode = .false.
+      if (present(add)) addmode = add
+      if (.not. addmode) jfar = 0.0d0
       do p = 1, quick_spl%npair
          a = cfmm_home(p)
          do ib = 1, nb(p)
@@ -711,8 +728,15 @@ contains
                mu = afirst(p) + ia - 1
                o = aoff(p) + (ib-1)*na(p) + ia
                val = sum(mom(1:nc,o) * v(1:nc,a) * cfac(1:nc))
-               jfar(mu,nu) = val
-               jfar(nu,mu) = val
+               if (addmode) then
+                  ! a pair of one shell visits (mu,nu) and (nu,mu): add once
+                  if (quick_spl%ish(p) == quick_spl%jsh(p) .and. nu < mu) cycle
+                  jfar(mu,nu) = jfar(mu,nu) + val
+                  if (mu /= nu) jfar(nu,mu) = jfar(nu,mu) + val
+               else
+                  jfar(mu,nu) = val
+                  jfar(nu,mu) = val
+               endif
             enddo
          enddo
       enddo

@@ -445,7 +445,6 @@
   subroutine dnc_cfmm_end()
      use quick_cfmm_module, only: cfmm_jfar, cfmm_filter, cfmm_nquart, cfmm_lmax, cfmm_pout, &
           cfmm_nint_node, cfmm_nint_atom
-     double precision, allocatable :: jmp(:,:)
      double precision :: t0, t1, pmax
 
      integer(kind=8) :: nq, nqsum
@@ -465,11 +464,10 @@
      ! The rank results are summed into the master's Fock matrix, so the
      ! far field (from the full density, held by every rank) is added once.
      if (.not. master) return
-     allocate(jmp(nbasis,nbasis))
      call cpu_time(t0)
-     call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, jmp)
+     ! added straight into the Fock matrix (no nbasis x nbasis temporary)
+     call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, quick_qm_struct%o, add=.true.)
      call cpu_time(t1)
-     quick_qm_struct%o = quick_qm_struct%o + jmp
      pmax = cfmm_pout(quick_qm_struct%dense)
      write(cnq,'(i0)') nqsum
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
@@ -478,7 +476,6 @@
      write(iOutFile,'(" CFMM: exact quartets ",a,", far-field J cpu s ",f8.3, &
           &" (",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",es10.3)') &
           trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, pmax
-     deallocate(jmp)
   end subroutine dnc_cfmm_end
 
 
