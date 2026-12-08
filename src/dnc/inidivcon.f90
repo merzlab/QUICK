@@ -104,6 +104,7 @@ subroutine inidivcon(natomsaved)
   integer:: nlines = 0
   integer, PARAMETER :: ownmax = 15
   integer,dimension (ownmax) :: incore,inbuff ! Reads DNC files line by line
+  integer :: nfrags
 
   ! ownmax limits number of atoms in OWNFRAG-defined fragments to 15.
   ! ownmax can be increased if needed, but for larger fragments
@@ -991,8 +992,8 @@ subroutine inidivcon(natomsaved)
 
   allocate(Odcsub(NNmax,NNmax,np))
   allocate(Onedcsub(NNmax,NNmax,np))
-  allocate(Pdcsub(NNmax,NNmax,np))
-  allocate(Pdcsubtran(NNmax,NNmax,np))
+!  allocate(Pdcsub(NNmax,NNmax,np))
+!  allocate(Pdcsubtran(NNmax,NNmax,np))
   allocate(Xdcsub(NNmax,NNmax,np))
   allocate(Smatrixdcsub(NNmax,NNmax,np))
   allocate(evaldcsub(NNmax,np))
@@ -1121,18 +1122,16 @@ subroutine inidivcon(natomsaved)
   !-------------------END MPI/ALL NODES--------------------------------
 #endif
 
+   nfrags = np
 #ifdef MPIV
    if (bMPI) then
-      allocate(codcsub(NNmax,NNmax,mpi_dc_fragn(quick_comm_rank)))
-      allocate(codcsubtran(NNmax,NNmax,mpi_dc_fragn(quick_comm_rank)))
-   else
-      allocate(codcsub(NNmax,NNmax,np))
-      allocate(codcsubtran(NNmax,NNmax,np))
+      nfrags = mpi_dc_fragn(quick_comm_rank)
    endif
-#else
-   allocate(codcsub(NNmax,NNmax,np))
-   allocate(codcsubtran(NNmax,NNmax,np))
 #endif
+   allocate(codcsub(NNmax,NNmax,nfrags))
+   allocate(codcsubtran(NNmax,NNmax,nfrags))
+   allocate(Pdcsub(NNmax,NNmax,nfrags))
+   allocate(Pdcsubtran(NNmax,NNmax,nfrags))
 
   if (master) then
      call PrtAct(iOutfile,"Now End Div & Con Fragment")
@@ -1482,13 +1481,28 @@ end subroutine OBdivided
 ! pdc model for D&C
 !
 subroutine Pdcdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, PDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, PDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+     use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+  integer :: ifrag, myrank
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1498,7 +1512,7 @@ subroutine Pdcdivided
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
                  Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,i) &
+                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%dense(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1

@@ -671,6 +671,7 @@ endif
          itt = mpi_dc_frag(myrank, ifrag)
 #else
       do itt=1,np
+         ifrag=itt
 #endif
          ! pass value for convience reason
          !nbasis=nbasisdc(itt)    ! basis set for fragment
@@ -1121,7 +1122,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! per-subsystem scratch used to build them. See the block below.
    double precision, allocatable :: gksub(:,:), aloc(:,:), bloc(:,:), cloc(:,:)
    double precision :: wocc
-   integer :: nnmaxl, ntt, alloc_stat, myrank, ierror, ifrag, isub
+   integer :: nnmaxl, ntt, alloc_stat, myrank, ierror, ifrag
    ! (value,index) pairs for the MINLOC/MAXLOC reduction of the Fermi bracket.
    double precision :: ebuf_in(2), ebuf_out(2)
 
@@ -1307,10 +1308,9 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
 #ifdef MPIV
    do ifrag=1, mpi_dc_fragn(myrank)
       itt = mpi_dc_frag(myrank, ifrag)
-      isub = ifrag
 #else
    do itt=1,np
-      isub=itt
+      ifrag=itt
 #endif
       ntt = nbasisdc(itt)
 
@@ -1348,7 +1348,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          do I=1,ntt
             temp1=temp1+cloc(I,K)*bloc(I,K)
          enddo
-         gksub(k,isub)=temp1
+         gksub(k,ifrag)=temp1
       enddo
    enddo
 
@@ -1365,10 +1365,9 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
 #ifdef MPIV
       do ifrag=1, mpi_dc_fragn(myrank)
          itt = mpi_dc_frag(myrank, ifrag)
-         isub = ifrag
 #else
       do itt=1,np
-         isub = itt
+         ifrag = itt
 #endif
          do K=1,nbasisdc(itt)
             deltae = evaldcsub(k,itt) - efermi(1)
@@ -1383,7 +1382,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
             endif
 
             if(dabs(fermitemp).ge.0.00000000001d0)then
-               temp = temp + wocc*fermitemp*gksub(k,isub)
+               temp = temp + wocc*fermitemp*gksub(k,ifrag)
             endif
          enddo
       enddo
@@ -1441,10 +1440,11 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       itt = mpi_dc_frag(myrank, ifrag)
 #else
    do itt=1,np
+      ifrag=itt
 #endif
       do I=1,nbasisdc(itt)
          do J=1,nbasisdc(itt)
-            Pdcsubtran(I,J,itt)=0.0d0
+            Pdcsubtran(I,J,ifrag)=0.0d0
          enddo
       enddo
    enddo
@@ -1453,6 +1453,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       itt = mpi_dc_frag(myrank, ifrag)
 #else
    do itt=1,np
+      ifrag=itt
 #endif
       do K=1,nbasisdc(itt)
          deltae = evaldcsub(K,itt) - efermi(1)
@@ -1476,7 +1477,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
                do J=I,nbasisdc(itt)
                   temp2=COdcsubtran(J,K,ifrag)
                   DENSEJI=temp1*temp2
-                  Pdcsubtran(J,I,itt)=Pdcsubtran(J,I,itt)+DENSEJI
+                  Pdcsubtran(J,I,ifrag)=Pdcsubtran(J,I,ifrag)+DENSEJI
                enddo
             enddo
          endif
@@ -1489,11 +1490,12 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       itt = mpi_dc_frag(myrank, ifrag)
 #else
    do itt=1,np
+      ifrag=itt
 #endif
       do I=1,nbasisdc(itt)
          do J=I,nbasisdc(itt)
-            Pdcsub(I,J,itt)=Pdcsubtran(J,I,itt)
-            Pdcsub(J,I,itt)=Pdcsub(I,J,itt)
+            Pdcsub(I,J,ifrag)=Pdcsubtran(J,I,ifrag)
+            Pdcsub(J,I,ifrag)=Pdcsub(I,J,ifrag)
          enddo
       enddo
    enddo
@@ -1508,6 +1510,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       itt = mpi_dc_frag(myrank, ifrag)
 #else
    do itt=1,np
+      ifrag=itt
 #endif
       Kstart1=0
       do jtt=1,dcsubn(itt)
@@ -1521,7 +1524,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
                      quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
                            invdcoverlap(Iblockatom,Jblockatom)* &
                            Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
-                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,itt)
+                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,ifrag)
                   enddo
                endif
                Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1
