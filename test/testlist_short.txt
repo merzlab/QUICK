@@ -34,3 +34,4 @@ ene_ethane_rhf_631gss_divcon_atom       #Ethane: DnC RHF energy test: atom-based
 ene_c2h5rad_uhf_631gss_divcon_atom     #Ethyl radical: DnC UHF energy test: atom-based fragments, open shell
 ene_gly6_rhf_sto3g_divcon_atom          #Glycine hexamer: DnC RHF energy test: atom-based fragments, 45 merge to 9 subsystems
 ene_gly6_rhf_sto3g_divcon_residue       #Glycine hexamer: DnC RHF energy test: residue-based fragments, reads pdb
+ene_gly6_rhf_sto3g_divcon_cfmm          #Glycine hexamer: DnC RHF energy test with the CFMM far field (stored moments)
