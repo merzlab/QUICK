@@ -54,11 +54,15 @@
 ! clearly far, distance > wsbox (ext A + box radius), wsbox = 3;       !
 ! otherwise its atoms are taken one by one. QUICK_CFMM_TREE=0 uses the !
 ! direct atom sum. J(far) is added straight into the Fock matrix, on   !
-! the master rank only, which alone keeps the moments. For the GPU the !
-! near lists are uploaded as an atom-pair bit mask (natom^2/8 bytes).  !
+! the master rank only. The AO-pair moments are stored when they fit   !
+! in CFMM_MEM (MB, default 2000), else recomputed when needed, so that !
+! only per-atom multipoles are held (QUICK_CFMM_STORE=1/0 forces it).  !
+! For the GPU the near lists are uploaded as an atom-pair bit mask     !
+! (natom^2/8 bytes).                                                   !
 !                                                                     !
-! QUICK_CFMM_CHECK=1 compares the far field with the exact integrals   !
-! every cycle (no effect on results).                                  !
+! On with the input keyword CFMM (order CFMM_L=n, default 10) or the   !
+! environment variable QUICK_CFMM=1. QUICK_CFMM_CHECK=1 compares the   !
+! far field with the exact integrals every cycle (no effect on results).!
 !---------------------------------------------------------------------!
 module quick_cfmm_module
 
@@ -93,6 +97,15 @@ module quick_cfmm_module
    logical, save :: cfmm_ksafe = .true.
 
    integer, allocatable, save :: cfmm_home(:)              ! (npair) home atom
+
+   ! AO-pair moments: stored (master only) when they fit in the memory
+   ! budget CFMM_MEM (MB, default 2000), else recomputed pair by pair in
+   ! cfmm_jfar, so that only per-atom multipoles are held. Recomputing
+   ! costs ~15-20 % of a Fock build at present. QUICK_CFMM_STORE=1 / 0
+   ! forces storing / recomputing.
+   logical, save :: cfmm_store = .false.
+   double precision, save :: mom_mb = 0.0d0, mom_budget_mb = 0.0d0
+   character(len=24), save :: store_why = ''
 
    ! Near lists (stage 4): near(A) = near_list(near_ptr(A):near_ptr(A+1)-1),
    ! A itself included. B is near A when the two are not geometrically far
@@ -150,16 +163,19 @@ contains
       use quick_molspec_module, only: natom, xyz
       use quick_calculated_module, only: quick_qm_struct
       use quick_mpi_module, only: master
+      use quick_method_module, only: quick_method
       integer, intent(inout) :: ierr
 
       integer :: p, ii, jj, mu, nu, iao, a, b, c, k, ax, ay
       integer(int64) :: naop, o
       double precision :: r
       double precision, allocatable :: mtmp(:)
-      integer :: ksafe_i, tree_i
+      integer :: ksafe_i, tree_i, store_i
 
       if (cfmm_ready) return
       call env_int('QUICK_CFMM_L', cfmm_lmax)
+      ! the input keyword CFMM_L=n takes precedence over the environment
+      if (quick_method%cfmm_l >= 0) cfmm_lmax = quick_method%cfmm_l
       call env_real('QUICK_CFMM_WS', cfmm_ws)
       call env_real('QUICK_CFMM_EPS', cfmm_eps)
       call env_real('QUICK_CFMM_WSBOX', cfmm_wsbox)
@@ -169,6 +185,8 @@ contains
       tree_i = 1
       call env_int('QUICK_CFMM_TREE', tree_i)
       cfmm_tree = (tree_i /= 0)
+      store_i = -1
+      call env_int('QUICK_CFMM_STORE', store_i)
       if (cfmm_lmax < 0 .or. cfmm_lmax > 20) then
          ierr = 1
          return
@@ -212,12 +230,26 @@ contains
          naop = naop + na(p)*nb(p)
       enddo
 
-      ! moments about the home atom, and the extents. Only the master
-      ! computes the far field (cfmm_jfar), so only the master keeps the
-      ! moments; the other MPI ranks need just the extents (for the near
-      ! lists) and compute each pair's moments into a scratch vector.
+      ! moments about the home atom, and the extents. The moments are only
+      ! needed for the extents here and are recomputed in cfmm_jfar; with
+      ! QUICK_CFMM_STORE=1 the master (which alone computes the far field)
+      ! keeps them instead.
+      ! store the moments if they fit in the budget (or as forced)
+      mom_mb = 8.0d0*dble(ncomp)*dble(naop)/1.0d6
+      mom_budget_mb = 2000.0d0
+      if (quick_method%cfmm_mem >= 0) mom_budget_mb = dble(quick_method%cfmm_mem)
+      if (store_i == 1) then
+         cfmm_store = .true.
+         store_why = 'QUICK_CFMM_STORE=1'
+      else if (store_i == 0) then
+         cfmm_store = .false.
+         store_why = 'QUICK_CFMM_STORE=0'
+      else
+         cfmm_store = (mom_mb <= mom_budget_mb)
+         store_why = 'budget'
+      endif
       allocate(ext(natom), mtmp(ncomp))
-      if (master) allocate(mom(ncomp, naop))
+      if (master .and. cfmm_store) allocate(mom(ncomp, naop))
       ext = 0.0d0
       s_check = 0.0d0
       s_max = 0.0d0
@@ -229,7 +261,7 @@ contains
                mu = afirst(p) + iao - 1
                o = aoff(p) + (b-1)*na(p) + iao
                call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r)
-               if (master) mom(:,o) = mtmp
+               if (allocated(mom)) mom(:,o) = mtmp
                ext(a) = max(ext(a), r)
                s_check = max(s_check, abs(mtmp(1) - quick_qm_struct%s(max(mu,nu),min(mu,nu))))
                s_max = max(s_max, abs(quick_qm_struct%s(max(mu,nu),min(mu,nu))))
@@ -617,6 +649,8 @@ contains
            dble(size(near_list))/dble(natom), trim(merge('tree  ','direct',cfmm_tree)), nnode, cfmm_wsbox
       write(io,'(" CFMM SETUP: order-0 moments vs overlap matrix: max |M0 - S| = ",es10.3, &
            &"  (max |S| = ",es10.3,")")') s_check, s_max
+      write(io,'(" CFMM SETUP: AO-pair moments ",a," (",f0.1," MB; budget CFMM_MEM = ",i0," MB; ",a,")")') &
+           trim(merge('stored    ','recomputed',cfmm_store)), mom_mb, nint(mom_budget_mb), trim(store_why)
    end subroutine cfmm_report_setup
 
 
@@ -625,8 +659,9 @@ contains
    ! (lt <= cfmm_lmax), both triangles. Default: jfar is overwritten
    ! (zero outside the pair list). With add = .true. the far field is
    ! added into jfar (e.g. the Fock matrix itself), each element once, so
-   ! no separate nbasis x nbasis matrix is needed. Master only (the other
-   ! MPI ranks keep no moments).
+   ! no separate nbasis x nbasis matrix is needed. The AO-pair moments are
+   ! recomputed here pair by pair (or read from mom with QUICK_CFMM_STORE=1),
+   ! so only per-atom multipoles are held. Called by the master only.
    !------------------------------------------------------------------
    subroutine cfmm_jfar(dense, lt, jfar, add)
       use quick_shellpair_module, only: quick_spl
@@ -636,17 +671,18 @@ contains
       double precision, intent(inout) :: jfar(:,:)
       logical, intent(in), optional :: add
 
-      double precision, allocatable :: q(:,:), v(:,:), qn(:,:)
+      double precision, allocatable :: q(:,:), v(:,:), qn(:,:), mpq(:)
       logical, allocatable :: hasnear(:)
       integer, allocatable :: stk(:)
       integer :: p, a, b, ia, ib, mu, nu, nc, n, k, top
       integer(int64) :: o
-      double precision :: f, val
-      logical :: addmode
+      double precision :: f, val, rdum
+      logical :: addmode, stored
 
-      if (.not. allocated(mom)) error stop 'cfmm_jfar: no multipole moments on this rank'
+      ! stored moments (QUICK_CFMM_STORE=1) or recomputed pair by pair
+      stored = allocated(mom)
       nc = (lt+1)*(lt+2)*(lt+3)/6
-      allocate(q(nc,natom), v(nc,natom))
+      allocate(q(nc,natom), v(nc,natom), mpq(ncomp))
 
       q = 0.0d0
       do p = 1, quick_spl%npair
@@ -657,8 +693,13 @@ contains
             nu = bfirst(p) + ib - 1
             do ia = 1, na(p)
                mu = afirst(p) + ia - 1
-               o = aoff(p) + (ib-1)*na(p) + ia
-               q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mom(1:nc,o)
+               if (stored) then
+                  o = aoff(p) + (ib-1)*na(p) + ia
+                  q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mom(1:nc,o)
+               else
+                  call ao_pair_moments(mu, nu, xyz(:,b), mpq, rdum)
+                  q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mpq(1:nc)
+               endif
             enddo
          enddo
       enddo
@@ -746,8 +787,13 @@ contains
             nu = bfirst(p) + ib - 1
             do ia = 1, na(p)
                mu = afirst(p) + ia - 1
-               o = aoff(p) + (ib-1)*na(p) + ia
-               val = sum(mom(1:nc,o) * v(1:nc,a) * cfac(1:nc))
+               if (stored) then
+                  o = aoff(p) + (ib-1)*na(p) + ia
+                  val = sum(mom(1:nc,o) * v(1:nc,a) * cfac(1:nc))
+               else
+                  call ao_pair_moments(mu, nu, xyz(:,a), mpq, rdum)
+                  val = sum(mpq(1:nc) * v(1:nc,a) * cfac(1:nc))
+               endif
                if (addmode) then
                   ! a pair of one shell visits (mu,nu) and (nu,mu): add once
                   if (quick_spl%ish(p) == quick_spl%jsh(p) .and. nu < mu) cycle
@@ -761,7 +807,7 @@ contains
          enddo
       enddo
 
-      deallocate(q, v)
+      deallocate(q, v, mpq)
    end subroutine cfmm_jfar
 
 

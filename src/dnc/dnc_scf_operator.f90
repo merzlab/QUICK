@@ -427,12 +427,14 @@
      integer :: stat, ierr
      logical, save :: reported = .false.
 
+     ! on with the input keyword CFMM (read once, broadcast to every MPI
+     ! rank) or, for compatibility, the environment variable QUICK_CFMM
      call get_environment_variable('QUICK_CFMM', status=stat)
-     cfmm_prod = (stat == 0 .or. stat == -1)
+     cfmm_prod = quick_method%cfmm .or. (stat == 0 .or. stat == -1)
      if (.not. cfmm_prod) return
      ierr = 0
      call cfmm_setup(ierr)
-     if (ierr /= 0) error stop 'QUICK_CFMM: setup failed (QUICK_CFMM_L must be 0..20)'
+     if (ierr /= 0) error stop 'CFMM: setup failed (the order CFMM_L / QUICK_CFMM_L must be 0..20)'
      if (.not. reported) then
         if (master) call cfmm_report_setup(iOutFile)
         reported = .true.
