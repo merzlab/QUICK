@@ -769,10 +769,11 @@ endif
       ! then only ever refilled for the fragments each rank owns, so
       ! calmp2divcon reads zeros for every other subsystem.
       if (bMPI .and. (quick_method%MP2 .or. quick_method%DCMP2only)) then
-!         call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
-!               mpi_double_precision, MPI_SUM, quick_comm, IERROR)
-         call MPI_ALLREDUCE(MPI_IN_PLACE, coDCSub, NNMax*NNMax*np, &
+         call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
                mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+         ! Now odcsub is distributed to each MPI process
+         !call MPI_ALLREDUCE(MPI_IN_PLACE, coDCSub, NNMax*NNMax*np, &
+         !      mpi_double_precision, MPI_SUM, quick_comm, IERROR)
       endif
 
       ! TEMPORARY DIAGNOSTIC (stage 3 of 3) -- delete once the parallel DnC
