@@ -114,11 +114,16 @@ subroutine debugDivconNorm()
    use quick_basis_module, only: nbasis
    use quick_calculated_module, only: quick_qm_struct
    use quick_files_module, only: iOutFile
-   use quick_divcon_module, only: np, nbasisdc, Pdcsub, smatrixdcsub
+   use quick_divcon_module, only: np, nbasisdc, Pdcsub, smatrixdcsub, &
+                                   mpi_dc_fragn, mpi_dc_frag
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
 
    implicit none
    double precision tmp
    integer i,j,itt
+   integer ifrag, myrank, nloc
    ! Xiaotemp inidicates normalization infos for system
    tmp=0.0d0
    do i=1,nbasis
@@ -131,12 +136,26 @@ subroutine debugDivconNorm()
    write(ioutfile,*)'ELECTION NORMALIZATION'
    write(ioutfile,*)'-------------------------------'
    write(ioutfile,*)'FULL=',tmp
-   write(ioutfile,*)'SUBSYSTEM     NORMALIZATION'
-   do itt=1,np
+   ! Pdcsub and smatrixdcsub are indexed by this rank's local fragment
+   ! position, not by the global subsystem number, so only the fragments this
+   ! rank actually holds can be reported here. Walking 1..np instead reads
+   ! past the end of both arrays whenever nfrags < np.
+   myrank = 0
+   nloc = np
+#if defined(MPIV)
+   if (bMPI) then
+      myrank = quick_comm_rank
+      nloc = mpi_dc_fragn(myrank)
+   endif
+#endif
+
+   write(ioutfile,*)'SUBSYSTEM     NORMALIZATION   (this rank only)'
+   do ifrag=1,nloc
+      itt = mpi_dc_frag(myrank,ifrag)
       tmp=0.0d0
       do i=1,nbasisdc(itt)
          do j=1,nbasisdc(itt)
-            tmp=tmp+Pdcsub(j,i,itt)*smatrixdcsub(j,i,itt)
+            tmp=tmp+Pdcsub(j,i,ifrag)*smatrixdcsub(j,i,ifrag)
          enddo
       enddo
       write(ioutfile,*) itt,tmp

@@ -654,20 +654,15 @@ endif
       allocate(VECtemp(NNMax,NNMax))
 
 #ifdef MPIV
-      ! DC-MP2 is the one consumer that reads these for EVERY subsystem rather
-      ! than just the ones this rank solved: calmp2divcon.f90:71 takes
-      ! COdcsub(:,:,itt) and :395 takes eValDCSub(:,itt) over do itt=1,np.
-      ! Zero them so the sum-reduction after the loop is exact -- each rank
-      ! writes a disjoint set of itt slices, so MPI_SUM reassembles the whole
-      ! table. Only done when MP2 was actually requested: COdcsub is
-      ! NNMax^2*np and this is per SCF cycle, so it is the one place where
-      ! distributing the diagonalization costs communication instead of
-      ! saving it.
-      if (bMPI .and. (quick_method%MP2 .or. quick_method%DCMP2only)) then
-         eValDCSub(:,:) = 0.0d0
-         coDCSub(:,:,:) = 0.0d0
-      endif
-
+      ! Nothing to pre-zero or reduce here any more. eValDCSub and coDCSub are
+      ! allocated per rank (NNMax x nfrags) and the loop below fills every one
+      ! of this rank's entries, so each rank ends up with its own complete
+      ! local table. The zero-then-MPI_SUM dance that used to live here only
+      ! made sense while the arrays were global; with local indexing the sum
+      ! would be adding unrelated fragments together.
+      !
+      ! DC-MP2 still wants all np subsystems, which no rank has. That is
+      ! refused up front in inidivcon rather than papered over here.
       do ifrag=1, mpi_dc_fragn(myrank)
          itt = mpi_dc_frag(myrank, ifrag)
 #else
@@ -762,21 +757,16 @@ endif
       if (allocated(VECtemp)) deallocate(VECtemp)
 
 #ifdef MPIV
-      ! Reassemble the two tables DC-MP2 reads for every subsystem. Everything
-      ! else written in the loop above (ODCSub, coDCSubtran) is only ever read
-      ! back for the fragments the writing rank owns, so it is deliberately
-      ! left distributed.
-      ! Must stay paired with the zeroing before the loop. With the zeroing
-      ! active and these commented out, eValDCSub and coDCSub are wiped and
-      ! then only ever refilled for the fragments each rank owns, so
-      ! calmp2divcon reads zeros for every other subsystem.
-      if (bMPI .and. (quick_method%MP2 .or. quick_method%DCMP2only)) then
-         !call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
-         !      mpi_double_precision, MPI_SUM, quick_comm, IERROR)
-         ! Now odcsub is distributed to each MPI process
-         !call MPI_ALLREDUCE(MPI_IN_PLACE, coDCSub, NNMax*NNMax*np, &
-         !      mpi_double_precision, MPI_SUM, quick_comm, IERROR)
-      endif
+      ! No reduction of eValDCSub / coDCSub here. Once those arrays became
+      ! per-rank (NNMax x nfrags) there is nothing to reassemble: each rank's
+      ! copy is already complete for the fragments it owns, and MPI_SUM over
+      ! them would add fragment k of one rank to fragment k of another, which
+      ! are different subsystems. The element counts np*NNMax and
+      ! NNMax*NNMax*np that the old calls used are also now larger than the
+      ! allocations, so leaving them in would have overrun the buffers.
+      !
+      ! DC-MP2, the one consumer that needs all np subsystems, is refused in
+      ! inidivcon when the arrays are distributed.
 
       ! TEMPORARY DIAGNOSTIC (stage 3 of 3) -- delete once the parallel DnC
       ! SCF matches. See the DBGDC block before the loop for how to read it.

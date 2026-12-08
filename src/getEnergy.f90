@@ -166,11 +166,6 @@ subroutine getEnergy(isGuess, ierr)
             ierr = 46
             return
          endif
-
-         call PDCDivided
-         if (quick_method%UNRST) then
-            call PBDCDivided
-         endif
       endif
 
       !Classical Nuclear-Nuclear interaction energy
@@ -222,6 +217,10 @@ subroutine getEnergy(isGuess, ierr)
    if (quick_method%DivCon .or. quick_method%dcmp2only) then
       call DivideS
       call DivideX
+      call PDCDivided
+      if (quick_method%UNRST) then
+         call PBDCDivided
+      endif
    endif
 
    ! scf process to obtain converged density matrix and coeffecient so that we can

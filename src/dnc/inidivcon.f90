@@ -1001,12 +1001,14 @@ subroutine inidivcon(natomsaved)
 !  allocate(codcsubtran(NNmax,NNmax,np))
 
    if (quick_method%UNRST) then
-      allocate(evalbdcsub(NNmax,np))
-      allocate(Obdcsub(NNmax,NNmax,np))
-      allocate(Pbdcsub(NNmax,NNmax,np))
-      allocate(Pbdcsubtran(NNmax,NNmax,np))
-      allocate(cobdcsub(NNmax,NNmax,np))
-      allocate(cobdcsubtran(NNmax,NNmax,np))
+      ! Moved below, next to the alpha set: these are sized by this rank's
+      ! fragment count, which is not known until mpi_setup_inidivcon has run.
+!      allocate(evalbdcsub(NNmax,np))
+!      allocate(Obdcsub(NNmax,NNmax,np))
+!      allocate(Pbdcsub(NNmax,NNmax,np))
+!      allocate(Pbdcsubtran(NNmax,NNmax,np))
+!      allocate(cobdcsub(NNmax,NNmax,np))
+!      allocate(cobdcsubtran(NNmax,NNmax,np))
    endif
 
   !===================================================================
@@ -1136,6 +1138,61 @@ subroutine inidivcon(natomsaved)
    allocate(Xdcsub(NNmax,NNmax,nfrags))
    allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
    allocate(evaldcsub(NNmax,nfrags))
+
+   ! The beta set has to be distributed on the same footing as the alpha set.
+   ! Leaving it global while the alpha arrays are local would mean uelectdiisdc
+   ! indexing one half of its own loop with the local position and the other
+   ! half with the global subsystem number -- and whichever half kept the
+   ! global index would only ever have 1/nranks of its fragments filled.
+   if (quick_method%unrst) then
+      allocate(evalbdcsub(NNmax,nfrags))
+      allocate(Obdcsub(NNmax,NNmax,nfrags))
+      allocate(Pbdcsub(NNmax,NNmax,nfrags))
+      allocate(Pbdcsubtran(NNmax,NNmax,nfrags))
+      allocate(cobdcsub(NNmax,NNmax,nfrags))
+      allocate(cobdcsubtran(NNmax,NNmax,nfrags))
+   endif
+
+#ifdef MPIV
+   ! These arrays are now indexed 1..nfrags, i.e. by this rank's position in
+   ! mpi_dc_frag, not by the global subsystem number. Two consumers were never
+   ! converted and still walk them with "do itt = 1, np":
+   !
+   !   calmp2divcon.f90:71,394-419   COdcsub(:,:,itt), eValDCSub(:,itt)
+   !   mm_embed_operator.f90:92,200  ODCSub(li,lj,itt)
+   !
+   ! With nfrags < np that reads and writes past the end of the allocation.
+   ! Fortran does not check, so the symptom is corrupted memory or a quietly
+   ! wrong energy rather than a crash -- which is exactly the failure mode
+   ! worth refusing up front. Stop here instead, with the reason named.
+   if (bMPI .and. nfrags .lt. np) then
+      if (quick_method%MP2 .or. quick_method%DCMP2only) then
+         call PrtErr(iOutFile,'DC-MP2 is not supported with distributed divide and conquer under MPI.')
+         write(iOutfile,'("          calmp2divcon reads COdcsub and eValDCSub for every subsystem,")')
+         write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
+         write(iOutfile,'("          Run DC-MP2 on a single MPI rank, or gather those two arrays")')
+         write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
+         call quick_exit(iOutFile,1)
+      endif
+      if (quick_method%mmembed .and. quick_method%mmscope .eq. 1) then
+         call PrtErr(iOutFile,'MMEMBED/MMSUBSYS is not supported with distributed divide and conquer under MPI.')
+         write(iOutfile,'("          mm_embed_build_operators fills ODCSub for every subsystem,")')
+         write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
+         write(iOutfile,'("          Run MMEMBED on a single MPI rank until that loop is distributed.")')
+         call quick_exit(iOutFile,1)
+      endif
+      if (quick_method%unrst) then
+         call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
+         write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
+         write(iOutfile,'("          if(master) and indexes ODCSub, XDCSub, coDCSub and eValDCSub with")')
+         write(iOutfile,'("          the global subsystem number over do itt = 1, np, but this rank")')
+         write(iOutfile,'("          only holds ",i6," of ",i6,".")') nfrags, np
+         write(iOutfile,'("          Run UHF/UKS divide and conquer on a single MPI rank until")')
+         write(iOutfile,'("          dnc_uscf.f90 gets the same treatment as dnc_scf.f90.")')
+         call quick_exit(iOutFile,1)
+      endif
+   endif
+#endif
 
   if (master) then
      call PrtAct(iOutfile,"Now End Div & Con Fragment")
@@ -1467,13 +1524,30 @@ end subroutine Odivided
 !
 
 subroutine OBdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, OBDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, OBDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
+  integer :: ifrag, myrank
 
-  do i=1,np
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+#endif
+
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1483,7 +1557,7 @@ subroutine OBdivided
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
                  Obdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,i) &
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%ob(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1550,13 +1624,28 @@ end subroutine Pdcdivided
 ! pbdc model for D&C
 !
 subroutine PBdcdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, PBDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, PBDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
+  integer :: ifrag, myrank
 
-  do i=1,np
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1566,7 +1655,7 @@ subroutine PBdcdivided
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
                  Pbdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,i) &
+                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%denseb(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
