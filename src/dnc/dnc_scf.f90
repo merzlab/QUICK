@@ -189,6 +189,7 @@ subroutine electdiisdc(jscf,ierr)
         call MPI_BCAST(quick_qm_struct%E,nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%integralCutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%primLimit,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+        ! Now Xdcsub has been distributed on each MPI process
 !        call MPI_BCAST(Xdcsub,np*NNMax*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BARRIER(quick_comm,quick_mpi_error)
      endif
@@ -733,7 +734,7 @@ endif
            ! so copying it out again afterwards was writing back what was
            ! already there.
            RECORD_TIME(timer_begin%TDiag)
-           call MAT_DIAG(Odcsub(1,1,ifrag), NNMax, NtempN, eValDCSub(1,itt), VECtemp)
+           call MAT_DIAG(Odcsub(1,1,ifrag), NNMax, NtempN, eValDCSub(1,ifrag), VECtemp)
            RECORD_TIME(timer_end%TDiag)
 
          Ttmp=Ttmp+timer_end%TDiag-timer_begin%TDiag
@@ -770,8 +771,8 @@ endif
       ! then only ever refilled for the fragments each rank owns, so
       ! calmp2divcon reads zeros for every other subsystem.
       if (bMPI .and. (quick_method%MP2 .or. quick_method%DCMP2only)) then
-         call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
-               mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+         !call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
+         !      mpi_double_precision, MPI_SUM, quick_comm, IERROR)
          ! Now odcsub is distributed to each MPI process
          !call MPI_ALLREDUCE(MPI_IN_PLACE, coDCSub, NNMax*NNMax*np, &
          !      mpi_double_precision, MPI_SUM, quick_comm, IERROR)
@@ -785,10 +786,11 @@ endif
             itt = mpi_dc_frag(myrank, ifrag)
 #else
          do itt=1,np
+            ifrag=itt
 #endif
             dbg_evl = 0.0d0
             do I=1,nbasisdc(itt)
-               dbg_evl = dbg_evl + abs(evaldcsub(I,itt))
+               dbg_evl = dbg_evl + abs(evaldcsub(I,ifrag))
             enddo
             write(ioutfile,'("DBGDC cyc",i4," frag",i6," EVL ",es22.14)') jscf, itt, dbg_evl
          enddo
@@ -919,10 +921,11 @@ endif
          itt = mpi_dc_frag(myrank, ifrag)
 #else
       do itt=1,np
+         ifrag=itt
 #endif
             natt=0
             do k=1,nbasisdc(itt)
-               if (evaldcsub(k,itt).lt.efermi(1)) then
+               if (evaldcsub(k,ifrag).lt.efermi(1)) then
                   natt=natt+1
                endif
             enddo
@@ -1173,16 +1176,17 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       itt = mpi_dc_frag(myrank, ifrag)
 #else
    do itt=1,np
+      ifrag=itt
 #endif
       imin = 1!nelecdcsub(itt)/2
       imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
 !      if(mod(nelecdcsub(itt),2).eq.1)imax = nelecdcsub(itt)/2+2
-      if (evaldcsub(imin,itt) .lt. emin) then
-         emin = evaldcsub(imin,itt)
+      if (evaldcsub(imin,ifrag) .lt. emin) then
+         emin = evaldcsub(imin,ifrag)
          ittmin = itt
       endif
-      if (evaldcsub(imax,itt) .gt. emax) then
-         emax = evaldcsub(imax,itt)
+      if (evaldcsub(imax,ifrag) .gt. emax) then
+         emax = evaldcsub(imax,ifrag)
          ittmax = itt
       endif
    enddo
@@ -1370,7 +1374,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          ifrag = itt
 #endif
          do K=1,nbasisdc(itt)
-            deltae = evaldcsub(k,itt) - efermi(1)
+            deltae = evaldcsub(k,ifrag) - efermi(1)
             arg = betah*deltae
             ! Fermi Function part
             if(arg > 25.0d0)then
@@ -1456,7 +1460,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       ifrag=itt
 #endif
       do K=1,nbasisdc(itt)
-         deltae = evaldcsub(K,itt) - efermi(1)
+         deltae = evaldcsub(K,ifrag) - efermi(1)
          arg = betah*deltae
          ! Fermi Function part
          if(arg > 25.0d0)then

@@ -996,7 +996,7 @@ subroutine inidivcon(natomsaved)
 !  allocate(Pdcsubtran(NNmax,NNmax,np))
 !  allocate(Xdcsub(NNmax,NNmax,np))
 !  allocate(Smatrixdcsub(NNmax,NNmax,np))
-  allocate(evaldcsub(NNmax,np))
+!  allocate(evaldcsub(NNmax,np))
 !  allocate(codcsub(NNmax,NNmax,np))
 !  allocate(codcsubtran(NNmax,NNmax,np))
 
@@ -1135,6 +1135,7 @@ subroutine inidivcon(natomsaved)
    allocate(Pdcsubtran(NNmax,NNmax,nfrags))
    allocate(Xdcsub(NNmax,NNmax,nfrags))
    allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
+   allocate(evaldcsub(NNmax,nfrags))
 
   if (master) then
      call PrtAct(iOutfile,"Now End Div & Con Fragment")
