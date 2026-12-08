@@ -295,8 +295,8 @@ subroutine mm_embed_store_hcore(itt, vref, vfrag)
          do jxiao2 = 1, dcsubn(itt)
             j2 = dcsub(itt,jxiao2)
             do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
-               OneDCSub(itt, kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                             kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+               OneDCSub( kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                             kstart2+jtemp-quick_basis%first_basis_function(j2)+1,itt) &
                   = vfrag(itemp,jtemp) - vref(itemp,jtemp)
             enddo
             kstart2 = kstart2 + quick_basis%last_basis_function(j2) &

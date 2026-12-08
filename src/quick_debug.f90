@@ -136,7 +136,7 @@ subroutine debugDivconNorm()
       tmp=0.0d0
       do i=1,nbasisdc(itt)
          do j=1,nbasisdc(itt)
-            tmp=tmp+Pdcsub(itt,j,i)*smatrixdcsub(itt,j,i)
+            tmp=tmp+Pdcsub(j,i,itt)*smatrixdcsub(j,i,itt)
          enddo
       enddo
       write(ioutfile,*) itt,tmp

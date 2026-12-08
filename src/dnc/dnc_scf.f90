@@ -83,7 +83,7 @@ subroutine electdiisdc(jscf,ierr)
    double precision, allocatable :: allerror(:,:,:), alloperator(:,:,:)
    ! DENSDIIS history bookkeeping (Pulay mixing on the density).
    integer :: ndd, islot, nddfinal
-   double precision,allocatable :: dcco(:,:), holddc(:,:),Xdcsubtemp(:,:)
+   double precision,allocatable :: dcco(:,:), holddc(:,:)
 
    logical templog1,templog2
    logical :: diisoff=.false.
@@ -332,7 +332,7 @@ subroutine electdiisdc(jscf,ierr)
 !         write(filename,'(a,I0,a)')'1eint',itt,'.txt'
 !         call quick_open(iOneIntFile,filename,'U','F','R',.false.,ierr1)
 !         write(ioneintfile,'(" 1E INTEGRALS")')
-!         call PriSym(ioneintfile,nbasisdc(itt),Onedcsub(itt,:,:),'f14.8')
+!         call PriSym(ioneintfile,nbasisdc(itt),Onedcsub(:,:,itt),'f14.8')
 !      enddo
 !      close(ioneintfile)
 !      call quick_open(iTwoIntFile,TwoIntFileName,'U','F','R',.false.,ierr1)
@@ -625,13 +625,20 @@ endif
          ! Only MMSUBSYS fills ODCSub itself (inside scf_operatordc). The pair
          ! and distance boundaries leave a global operator to slice, exactly as
          ! plain DnC does.
-         ! Sliced for exactly the fragments this rank will diagonalize below,
-         ! using the same myrank convention as that loop. Odivided_frag takes
-         ! the list as an argument so the two cannot drift apart: picking the
-         ! fragments from quick_comm_rank inside the slicer while the loop
-         ! here picks them from myrank leaves every fragment of rank 0's share
-         ! unsliced (and every one of rank r's share undiagonalized) on any
-         ! path that sets bMPI = .false. without resetting the rank.
+         ! Odivided slices only the fragments this rank will diagonalize
+         ! below, selecting them with the same "myrank = 0; if (bMPI) myrank =
+         ! quick_comm_rank" rule as that loop. The two must keep agreeing: if
+         ! the slicer ever picks fragments from quick_comm_rank directly while
+         ! the loop here picks them from myrank, then on any path that sets
+         ! bMPI = .false. without resetting the rank every fragment of rank
+         ! 0's share goes unsliced and every one of rank r's share
+         ! undiagonalized, which shows up as a wrong answer and not a crash.
+         !
+         ! NOTE: dnc_uscf.f90:599 also calls Odivided, but its own subsystem
+         ! loops (dnc_uscf.f90:613, :759) are still "do itt = 1, np". Under
+         ! MPI the open-shell path therefore slices 1/nranks of the fragments
+         ! and then diagonalizes all of them, so it needs either the same
+         ! distribution as here or a slicer that is told which fragments to do.
          if (.not.(quick_method%mmembed .and. quick_method%mmscope .eq. 1)) call Odivided
 
       !============================================
@@ -641,10 +648,14 @@ endif
 
       Ttmp=0.0d0
 
+      allocate(holddc(NNMax,NNMax))
+      allocate(dcco(NNMax,NNMax))
+      allocate(VECtemp(NNMax,NNMax))
+
 #ifdef MPIV
       ! DC-MP2 is the one consumer that reads these for EVERY subsystem rather
       ! than just the ones this rank solved: calmp2divcon.f90:71 takes
-      ! COdcsub(:,:,itt) and :395 takes eValDCSub(itt,:) over do itt=1,np.
+      ! COdcsub(:,:,itt) and :395 takes eValDCSub(:,itt) over do itt=1,np.
       ! Zero them so the sum-reduction after the loop is exact -- each rank
       ! writes a disjoint set of itt slices, so MPI_SUM reassembles the whole
       ! table. Only done when MP2 was actually requested: COdcsub is
@@ -664,47 +675,33 @@ endif
          ! pass value for convience reason
          !nbasis=nbasisdc(itt)    ! basis set for fragment
 
-         allocate(Odcsubtemp(nbasisdc(itt),nbasisdc(itt)))
-         allocate(Xdcsubtemp(nbasisdc(itt),nbasisdc(itt)))
-         allocate(VECtemp(nbasisdc(itt),nbasisdc(itt)))
-         allocate(Vtemp(3,nbasisdc(itt)))
-         allocate(EVAL1temp(nbasisdc(itt)))
-         allocate(IDEGEN1temp(nbasisdc(itt)))
-         allocate(dcco(nbasisdc(itt),nbasisdc(itt)))
-         allocate(holddc(nbasisdc(itt),nbasisdc(itt)))
-
-         do I=1,nbasisdc(itt)
-            do J=1,nbasisdc(itt)
-               Odcsubtemp(I,J) = Odcsub(itt,I,J)
-               Xdcsubtemp(I,J) = Xdcsub(itt,I,J)
-            enddo
-         enddo
-
          NtempN=nbasisdc(itt)
 
 #if (defined(CUDA) || defined(CUDA_MPIV)) && !defined(HIP)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsubtemp, &
-                 NtempN, Xdcsubtemp, NtempN, 0.0d0, holddc,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,itt), &
+                 NNMax, Xdcsub(1,1,itt), NNMax, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, holddc, NtempN, 0.0d0, Odcsubtemp,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,itt),NNMax)
 
 #elif defined HIP || defined HIP_MPIV
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsubtemp, &
-                 NtempN, Xdcsubtemp, NtempN, 0.0d0, holddc,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,itt), &
+                 NNMax, Xdcsub(1,1,itt), NNMax, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, holddc, NtempN, 0.0d0, Odcsubtemp,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,itt),NNMax)
 
 #else
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsubtemp, &
-                 NtempN, Xdcsubtemp, NtempN, 0.0d0, holddc,NtempN)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,itt), &
+                 NNMax, Xdcsub(1,1,itt), NNMax, 0.0d0, holddc,NNMax)
 
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, holddc, NtempN, 0.0d0, Odcsubtemp,NtempN)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,itt),NNMax)
 #endif
+
+
            ! Now diagonalize the operator matrix. MAT_DIAG is the architecture
            ! agnostic wrapper; it dispatches to MAGMA/rocSOLVER/LAPACK as
            ! appropriate for the current build.
@@ -726,44 +723,41 @@ endif
            ! it, since the fused kernel never did the first DGEMM either).
            ! Fixed by giving CUDA the same explicit two-DGEMM + MAT_DIAG
            ! sequence already used (and already test-covered) by HIP/CPU.
+           ! Reads this fragment's block of ODCSub in place (LDA = NNMax, order
+           ! NtempN) and writes the eigenvalues straight into column itt of
+           ! eValDCSub, which is contiguous now that it is (NNMax,np). The
+           ! staging copies into Odcsubtemp and EVAL1temp that used to bracket
+           ! this call are gone: ODCSub already holds the transformed operator
+           ! from the second DGEMM above, and MAT_DIAG takes A as intent(in),
+           ! so copying it out again afterwards was writing back what was
+           ! already there.
            RECORD_TIME(timer_begin%TDiag)
-           call MAT_DIAG(Odcsubtemp, NtempN, NtempN, EVAL1temp, VECtemp)
+           call MAT_DIAG(Odcsub(1,1,itt), NNMax, NtempN, eValDCSub(1,itt), VECtemp)
            RECORD_TIME(timer_end%TDiag)
 
          Ttmp=Ttmp+timer_end%TDiag-timer_begin%TDiag
          timer_cumer%TDiag=timer_cumer%TDiag+timer_end%TDiag-timer_begin%TDiag   ! Global dc diag time
-
-         do I=1,nbasisdc(itt)
-            do J=1,nbasisdc(itt)
-               Odcsub(itt,I,J) = Odcsubtemp(I,J)
-            enddo
-            evaldcsub(itt,I)= EVAL1temp(I)
-         enddo
 
          !---------------------------------------------
          ! Calculate C = XC' and form a new density matrix.
          ! The C' is from the above diagonalization.
          !---------------------------------------------
 
-           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, VECtemp, NtempN, 0.0d0, dcco,NtempN)
+           ! VECtemp's leading dimension is NNMax now that MAT_DIAG writes it
+           ! with LDA = NNMax, so LDB must follow.
+           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
+                 NNMax, VECtemp, NNMax, 0.0d0, dcco,NNMax)
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               codcsub(I,J,itt)=dcco(I,J)
-               codcsubtran(I,J,itt)=dcco(I,J)
+               codcsub(I,J,ifrag)=dcco(I,J)
+               codcsubtran(I,J,ifrag)=dcco(I,J)
             enddo
          enddo
-
-         if (allocated(Odcsubtemp)) deallocate(Odcsubtemp)
-         if (allocated(Xdcsubtemp)) deallocate(Xdcsubtemp)
-         if (allocated(VECtemp)) deallocate(VECtemp)
-         if (allocated(Vtemp)) deallocate(Vtemp)
-         if (allocated(EVAL1temp)) deallocate(EVAL1temp)
-         if (allocated(IDEGEN1temp)) deallocate(IDEGEN1temp)
-         if (allocated(dcco)) deallocate(dcco)
-         if (allocated(holddc)) deallocate(holddc)
       enddo
+      if (allocated(holddc)) deallocate(holddc)
+      if (allocated(dcco)) deallocate(dcco)
+      if (allocated(VECtemp)) deallocate(VECtemp)
 
 #ifdef MPIV
       ! Reassemble the two tables DC-MP2 reads for every subsystem. Everything
@@ -775,8 +769,8 @@ endif
       ! then only ever refilled for the fragments each rank owns, so
       ! calmp2divcon reads zeros for every other subsystem.
       if (bMPI .and. (quick_method%MP2 .or. quick_method%DCMP2only)) then
-         call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
-               mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+!         call MPI_ALLREDUCE(MPI_IN_PLACE, eValDCSub, np*NNMax, &
+!               mpi_double_precision, MPI_SUM, quick_comm, IERROR)
          call MPI_ALLREDUCE(MPI_IN_PLACE, coDCSub, NNMax*NNMax*np, &
                mpi_double_precision, MPI_SUM, quick_comm, IERROR)
       endif
@@ -792,7 +786,7 @@ endif
 #endif
             dbg_evl = 0.0d0
             do I=1,nbasisdc(itt)
-               dbg_evl = dbg_evl + abs(evaldcsub(itt,I))
+               dbg_evl = dbg_evl + abs(evaldcsub(I,itt))
             enddo
             write(ioutfile,'("DBGDC cyc",i4," frag",i6," EVL ",es22.14)') jscf, itt, dbg_evl
          enddo
@@ -926,7 +920,7 @@ endif
 #endif
             natt=0
             do k=1,nbasisdc(itt)
-               if (evaldcsub(itt,k).lt.efermi(1)) then
+               if (evaldcsub(k,itt).lt.efermi(1)) then
                   natt=natt+1
                endif
             enddo
@@ -1181,12 +1175,12 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       imin = 1!nelecdcsub(itt)/2
       imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
 !      if(mod(nelecdcsub(itt),2).eq.1)imax = nelecdcsub(itt)/2+2
-      if (evaldcsub(itt,imin) .lt. emin) then
-         emin = evaldcsub(itt,imin)
+      if (evaldcsub(imin,itt) .lt. emin) then
+         emin = evaldcsub(imin,itt)
          ittmin = itt
       endif
-      if (evaldcsub(itt,imax) .gt. emax) then
-         emax = evaldcsub(itt,imax)
+      if (evaldcsub(imax,itt) .gt. emax) then
+         emax = evaldcsub(imax,itt)
          ittmax = itt
       endif
    enddo
@@ -1289,9 +1283,9 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    enddo
 
 #ifdef MPIV
-   allocate(gksub(mpi_dc_fragn(myrank), nnmaxl))
+   allocate(gksub(nnmaxl, mpi_dc_fragn(myrank)))
 #else
-   allocate(gksub(np, nnmaxl))
+   allocate(gksub(nnmaxl, np))
 #endif
    allocate(aloc(nnmaxl,nnmaxl), bloc(nnmaxl,nnmaxl), &
             cloc(nnmaxl,nnmaxl), stat=alloc_stat)
@@ -1346,14 +1340,14 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       enddo
 
       ! g^k_K = sum_I C_IK (A C)_IK, one DGEMM plus an O(n^2) contraction.
-      cloc(1:ntt,1:ntt) = COdcsub(1:ntt,1:ntt,itt)
+      cloc(1:ntt,1:ntt) = COdcsub(1:ntt,1:ntt,ifrag)
       call MAT_DGEMM('n','n',ntt,ntt,ntt,1.0d0,aloc,nnmaxl,cloc,nnmaxl,0.0d0,bloc,nnmaxl)
       do K=1,ntt
          temp1=0.0d0
          do I=1,ntt
             temp1=temp1+cloc(I,K)*bloc(I,K)
          enddo
-         gksub(isub,k)=temp1
+         gksub(k,isub)=temp1
       enddo
    enddo
 
@@ -1376,7 +1370,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          isub = itt
 #endif
          do K=1,nbasisdc(itt)
-            deltae = evaldcsub(itt,k) - efermi(1)
+            deltae = evaldcsub(k,itt) - efermi(1)
             arg = betah*deltae
             ! Fermi Function part
             if(arg > 25.0d0)then
@@ -1388,7 +1382,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
             endif
 
             if(dabs(fermitemp).ge.0.00000000001d0)then
-               temp = temp + wocc*fermitemp*gksub(isub,k)
+               temp = temp + wocc*fermitemp*gksub(k,isub)
             endif
          enddo
       enddo
@@ -1460,7 +1454,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    do itt=1,np
 #endif
       do K=1,nbasisdc(itt)
-         deltae = evaldcsub(itt,K) - efermi(1)
+         deltae = evaldcsub(K,itt) - efermi(1)
          arg = betah*deltae
          ! Fermi Function part
          if(arg > 25.0d0)then
@@ -1474,12 +1468,12 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          if(dabs(fermitemp).ge.0.00000000001d0)then
             do I=1,nbasisdc(itt)
                if (quick_method%UNRST) then
-                  temp1=COdcsub(I,K,itt)*fermitemp
+                  temp1=COdcsub(I,K,ifrag)*fermitemp
                else
-                  temp1=COdcsub(I,K,itt)*fermitemp*2.0d0
+                  temp1=COdcsub(I,K,ifrag)*fermitemp*2.0d0
                endif
                do J=I,nbasisdc(itt)
-                  temp2=COdcsubtran(J,K,itt)
+                  temp2=COdcsubtran(J,K,ifrag)
                   DENSEJI=temp1*temp2
                   Pdcsubtran(J,I,itt)=Pdcsubtran(J,I,itt)+DENSEJI
                enddo
@@ -1497,8 +1491,8 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
 #endif
       do I=1,nbasisdc(itt)
          do J=I,nbasisdc(itt)
-            Pdcsub(itt,I,J)=Pdcsubtran(J,I,itt)
-            Pdcsub(itt,J,I)=Pdcsub(itt,I,J)
+            Pdcsub(I,J,itt)=Pdcsubtran(J,I,itt)
+            Pdcsub(J,I,itt)=Pdcsub(I,J,itt)
          enddo
       enddo
    enddo
@@ -1525,8 +1519,8 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
                   do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                      quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
                            invdcoverlap(Iblockatom,Jblockatom)* &
-                           Pdcsub(itt,Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
-                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1)
+                           Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
+                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,itt)
                   enddo
                endif
                Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1

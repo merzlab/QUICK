@@ -391,13 +391,13 @@ if(mod(nelecmp2sub(itt),2).eq.0)then
             do k=i3,iocc
           do j=1,ivir
                if(k.gt.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(i3,itt)+Evaldcsub(k,itt) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,itt)-Evaldcsub(l+nelecmp2sub(itt)/2,itt)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                if(k.eq.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(i3,itt)+Evaldcsub(k,itt) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,itt)-Evaldcsub(l+nelecmp2sub(itt)/2,itt)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                 enddo
@@ -410,13 +410,13 @@ if(mod(nelecmp2sub(itt),2).eq.1)then
             do k=i3,iocc
           do j=1,ivir
                if(k.gt.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(i3,itt)+Evaldcsub(k,itt) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,itt)-Evaldcsub(l+nelecmp2sub(itt)/2,itt)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                if(k.eq.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(i3,itt)+Evaldcsub(k,itt) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,itt)-Evaldcsub(l+nelecmp2sub(itt)/2,itt)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                 enddo

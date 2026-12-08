@@ -116,8 +116,8 @@ subroutine mm_embed_build_operators(eel, ierr)
                j2 = dcsub(itt,jxiao2)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
                   quick_qm_struct%o(itemp,jtemp) = quick_qm_struct%oneElecO(itemp,jtemp) &
-                     + OneDCSub(itt, kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                                     kstart2+jtemp-quick_basis%first_basis_function(j2)+1)
+                     + OneDCSub( kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                                     kstart2+jtemp-quick_basis%first_basis_function(j2)+1,itt)
                enddo
                kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
                                  - quick_basis%first_basis_function(j2) + 1
@@ -197,7 +197,7 @@ subroutine mm_embed_build_operators(eel, ierr)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
                   li = kstart1+itemp-quick_basis%first_basis_function(j)+1
                   lj = kstart2+jtemp-quick_basis%first_basis_function(j2)+1
-                  ODCSub(itt,li,lj) = quick_qm_struct%o(itemp,jtemp)
+                  ODCSub(li,lj,itt) = quick_qm_struct%o(itemp,jtemp)
 
                   ! Electronic energy, accumulated here because this is the
                   ! one place that holds both this fragment's Fock matrix and
@@ -234,7 +234,7 @@ subroutine mm_embed_build_operators(eel, ierr)
                   ! 1/2 sum P (H + F), which is the q=Z regression gate.
                   if (dclogic(itt,jxiao,jxiao2) .eq. 0) then
                      hk = quick_qm_struct%oneElecO(itemp,jtemp)
-                     fk = ODCSub(itt,li,lj)
+                     fk = ODCSub(li,lj,itt)
                      eel = eel + 0.5d0 * invdcoverlap(j,j2) &
                                        * quick_qm_struct%dense(itemp,jtemp) * (hk + fk)
                   endif
