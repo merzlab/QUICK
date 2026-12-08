@@ -189,7 +189,7 @@ subroutine electdiisdc(jscf,ierr)
         call MPI_BCAST(quick_qm_struct%E,nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%integralCutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%primLimit,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
-        call MPI_BCAST(Xdcsub,np*NNMax*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
+!        call MPI_BCAST(Xdcsub,np*NNMax*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BARRIER(quick_comm,quick_mpi_error)
      endif
 #endif
@@ -680,26 +680,26 @@ endif
 
 #if (defined(CUDA) || defined(CUDA_MPIV)) && !defined(HIP)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,itt), &
-                 NNMax, Xdcsub(1,1,itt), NNMax, 0.0d0, holddc,NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
+                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
-                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,itt),NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
 
 #elif defined HIP || defined HIP_MPIV
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,itt), &
-                 NNMax, Xdcsub(1,1,itt), NNMax, 0.0d0, holddc,NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
+                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
-                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,itt),NNMax)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
 
 #else
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,itt), &
-                 NNMax, Xdcsub(1,1,itt), NNMax, 0.0d0, holddc,NNMax)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
+                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
 
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
-                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,itt),NNMax)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
 #endif
 
 
@@ -733,7 +733,7 @@ endif
            ! so copying it out again afterwards was writing back what was
            ! already there.
            RECORD_TIME(timer_begin%TDiag)
-           call MAT_DIAG(Odcsub(1,1,itt), NNMax, NtempN, eValDCSub(1,itt), VECtemp)
+           call MAT_DIAG(Odcsub(1,1,ifrag), NNMax, NtempN, eValDCSub(1,itt), VECtemp)
            RECORD_TIME(timer_end%TDiag)
 
          Ttmp=Ttmp+timer_end%TDiag-timer_begin%TDiag
@@ -746,7 +746,7 @@ endif
 
            ! VECtemp's leading dimension is NNMax now that MAT_DIAG writes it
            ! with LDA = NNMax, so LDB must follow.
-           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,itt), &
+           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
                  NNMax, VECtemp, NNMax, 0.0d0, dcco,NNMax)
 
          do I=1,nbasisdc(itt)

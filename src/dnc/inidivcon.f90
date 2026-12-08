@@ -990,12 +990,12 @@ subroutine inidivcon(natomsaved)
   ! contents the same way as every other per-fragment array.
   allocate(dclogic(np,ndcmax,ndcmax))
 
-  allocate(Odcsub(NNmax,NNmax,np))
+!  allocate(Odcsub(NNmax,NNmax,np))
   allocate(Onedcsub(NNmax,NNmax,np))
 !  allocate(Pdcsub(NNmax,NNmax,np))
 !  allocate(Pdcsubtran(NNmax,NNmax,np))
-  allocate(Xdcsub(NNmax,NNmax,np))
-  allocate(Smatrixdcsub(NNmax,NNmax,np))
+!  allocate(Xdcsub(NNmax,NNmax,np))
+!  allocate(Smatrixdcsub(NNmax,NNmax,np))
   allocate(evaldcsub(NNmax,np))
 !  allocate(codcsub(NNmax,NNmax,np))
 !  allocate(codcsubtran(NNmax,NNmax,np))
@@ -1128,10 +1128,13 @@ subroutine inidivcon(natomsaved)
       nfrags = mpi_dc_fragn(quick_comm_rank)
    endif
 #endif
+   allocate(Odcsub(NNmax,NNmax,nfrags))
    allocate(codcsub(NNmax,NNmax,nfrags))
    allocate(codcsubtran(NNmax,NNmax,nfrags))
    allocate(Pdcsub(NNmax,NNmax,nfrags))
    allocate(Pdcsubtran(NNmax,NNmax,nfrags))
+   allocate(Xdcsub(NNmax,NNmax,nfrags))
+   allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
 
   if (master) then
      call PrtAct(iOutfile,"Now End Div & Con Fragment")
@@ -1364,13 +1367,28 @@ end subroutine Onedivided
 ! To get X matrix from D&C
 !
 subroutine Xdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, XDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, XDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+     use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+  integer :: ifrag, myrank
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1380,7 +1398,7 @@ subroutine Xdivided
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
                  Xdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,i) &
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%x(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1407,9 +1425,9 @@ subroutine Odivided
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-#ifdef MPIV
-   integer :: ifrag, myrank
+  integer :: ifrag, myrank
    myrank = 0
+#ifdef MPIV
    if (bMPI) then
       myrank =quick_comm_rank
    endif
@@ -1418,6 +1436,7 @@ subroutine Odivided
       i = mpi_dc_frag(myrank, ifrag)
 #else
    do i=1,np
+     ifrag=i
 #endif
      kstart1=0
      do jxiao=1,dcsubn(i)
@@ -1428,7 +1447,7 @@ subroutine Odivided
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
                  Odcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,i) &
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%o(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1565,13 +1584,28 @@ end subroutine PBdcdivided
 ! To get S matrix from D&C
 !
 subroutine divideS
-  use quick_divcon_module, only: np, dcsubn, dcsub, SMatrixDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, SMatrixDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
+  integer :: ifrag, myrank
 
-  do i=1,np
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1581,7 +1615,7 @@ subroutine divideS
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
                  Smatrixdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                    kstart2+jtemp-quick_basis%first_basis_function(j2)+1,i)=quick_qm_struct%s(itemp,jtemp)
+                    kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag)=quick_qm_struct%s(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
            enddo
@@ -1599,9 +1633,13 @@ end subroutine divideS
 
 subroutine divideX
   use quick_divcon_module, only: np, dcsubn, nBasisDC, SMatrixDCSub, XDCSub, &
-                                 ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp
+                                 ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp, &
+                                 mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: nbasis
   use quick_scratch_module, only: quick_scratch
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
 
   ! Former implicit locals, declared explicitly with no change to their
@@ -1612,6 +1650,7 @@ subroutine divideX
   double precision :: Sminhalf(nbasis), &
        V(3,nbasis)
   integer :: IDEGEN1(nbasis)
+  integer :: ifrag, myrank
 
   ! The purpose of this subroutine is to calculate the transformation
   ! matrix X.  The first step is forming the overlap matrix (Smatrix).
@@ -1620,8 +1659,17 @@ subroutine divideX
 
   nbasissave=nbasis
 
-  do Itt=1,np
-
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank = quick_comm_rank
+   endif
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
      ! XIAO HE reconsider
 
      nbasis=nbasisdc(itt)
@@ -1634,7 +1682,7 @@ subroutine divideX
 
      do iixiao=1,nbasis
         do jjxiao=1,nbasis
-           Odcsubtemp(iixiao,jjxiao)=Smatrixdcsub(iixiao,jjxiao,itt)
+           Odcsubtemp(iixiao,jjxiao)=Smatrixdcsub(iixiao,jjxiao,ifrag)
         enddo
      enddo
 
@@ -1698,8 +1746,8 @@ subroutine divideX
            do K=1,nbasis
               sum = VECtemp(K,I)*VECtemp(K,J)*Sminhalf(K)+sum
            enddo
-           Xdcsub(I,J,itt) = sum
-           Xdcsub(J,I,itt) = Xdcsub(I,J,itt)
+           Xdcsub(I,J,ifrag) = sum
+           Xdcsub(J,I,ifrag) = Xdcsub(I,J,ifrag)
         enddo
      enddo
 
