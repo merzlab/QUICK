@@ -10,35 +10,55 @@
 !---------------------------------------------------------------------!
 ! quick_cfmm_module                                                   !
 !                                                                     !
-! Far-field Coulomb by multipoles, stages 1-2 of the CFMM plan        !
-! (docs/dnc-scaling page 13): a prototype that splits J into a near   !
-! part, from the exact integrals, and a far part, from Cartesian      !
-! multipole expansions of the shell-pair charge distributions. It is  !
-! used only by the QUICK_CFMM_CHECK validation mode and changes no    !
-! result.                                                             !
+! Far-field Coulomb for the divide and conquer HF Fock build          !
+! (QUICK_CFMM=1). Coulomb quartets between distant atom groups are     !
+! skipped in the integral loop and their contribution to J is added   !
+! from multipoles of the current density.                             !
+!                                                                     !
+! Naming: as in the continuous fast multipole method (CFMM; White,    !
+! Johnson, Gill and Head-Gordon), the sources are continuous Gaussian  !
+! charge distributions -- exact multipoles of the shell-pair densities !
+! -- and near/far is decided from their extents. The far-field sum is  !
+! currently a Barnes-Hut tree (multipoles and box multipoles,          !
+! O(N log N)); the local expansions of a full FMM (O(N)) are a planned !
+! extension for when the far field becomes a significant cost (its     !
+! time is printed every SCF cycle).                                    !
 !                                                                     !
 ! Grouping: every shell pair p = (I,J) of the significant pair list    !
-! is assigned to the atom of its first shell, its home atom, and its   !
-! AO-pair moments are taken about that atom:                           !
+! (I <= J) belongs to the atom of its first shell, its home atom, and  !
+! its AO-pair moments are taken about that atom:                       !
 !                                                                     !
 !   M_a(mu nu) = int phi_mu phi_nu (r - R_home)^a dr,  |a| <= L        !
 !                                                                     !
-! Each atom A gets an extent ext(A) covering its pairs' charge clouds  !
-! down to eps. Atoms A, B are far when |R_A - R_B| > ws (ext A + ext B);!
-! a quartet (p|q) is far when its two home atoms are, and then         !
+! (Cartesian, L = QUICK_CFMM_L, default 10). Each atom A gets an       !
+! extent ext(A) covering its pairs' charge clouds down to eps.         !
 !                                                                     !
-!   (mu nu|lam sig) = sum_{a,b} M_a(mu nu) M_b(lam sig) (-1)^|b|       !
-!                     / (a! b!) d^(a+b) (1/R)(R_A - R_B)               !
+! Near and far: atoms A and B are near when |R_A - R_B| <=             !
+! ws (ext A + ext B), or when, with the exchange safety on (default),  !
+! any atom pair between their groups lies in the DnC density pattern   !
+! (quick_dnc_pattern_module). The DnC density is exactly zero outside  !
+! that pattern, so a skipped quartet has exactly zero exchange and     !
+! only its Coulomb part is replaced. Near lists are stored per atom    !
+! (CSR, linear in size); the ERI driver visits only the pairs homed on !
+! the bra pair's near atoms.                                           !
 !                                                                     !
-! truncated at |a|+|b| <= L. For the density this becomes, per atom,   !
+! Far field, per SCF cycle (cfmm_jfar):                                !
 !                                                                     !
 !   Q_b(B)    = sum_{q home B} f_q sum P_ls M_b(ls)   (f_q = 2, 1 if I=J)!
 !   V_a(A)    = sum_{B far from A} sum_b Q_b(B) (-1)^|b|/b! T_(a+b)    !
 !   J_mn(far) = sum_a M_a(mn) V_a(A) / a!                              !
 !                                                                     !
-! The derivative tensor T of 1/R comes from the McMurchie-Davidson     !
-! recursion in its point-charge limit. The atom-pair test is stored    !
-! as a natom x natom table, which is fine for a prototype only.        !
+! with T the derivative tensor of 1/R (McMurchie-Davidson recursion in !
+! its point-charge limit). V is summed over an octree of the atoms:    !
+! a box is taken as a whole (box multipoles by translation) only when  !
+! clearly far, distance > wsbox (ext A + box radius), wsbox = 3;       !
+! otherwise its atoms are taken one by one. QUICK_CFMM_TREE=0 uses the !
+! direct atom sum. J(far) is added straight into the Fock matrix, on   !
+! the master rank only, which alone keeps the moments. For the GPU the !
+! near lists are uploaded as an atom-pair bit mask (natom^2/8 bytes).  !
+!                                                                     !
+! QUICK_CFMM_CHECK=1 compares the far field with the exact integrals   !
+! every cycle (no effect on results).                                  !
 !---------------------------------------------------------------------!
 module quick_cfmm_module
 
