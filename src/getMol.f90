@@ -17,7 +17,7 @@ subroutine getMol(ierr)
     use quick_molspec_module, only: set_quick_molspec, print_quick_molspec
     use quick_calculated_module, only: quick_qm_struct, allocate_quick_qm_struct, init_quick_qm_struct
     use quick_basis_module, only: quick_basis, nbasis, cutprim, normalize_basis, allocate_basis, &
-                                   print_quick_basis, dc_eri_onthefly, gpu_eri_onthefly
+                                   print_quick_basis
     use quick_files_module, only: iOutfile, iDataFile, inFile, inFileName, dataFileName, isTemplate
     use quick_exception_module, only: RaiseException
 
