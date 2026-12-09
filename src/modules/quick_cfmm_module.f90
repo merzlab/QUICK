@@ -101,7 +101,7 @@ module quick_cfmm_module
    ! AO-pair moments: stored (master only) when they fit in the memory
    ! budget CFMM_MEM (MB, default 2000), else recomputed pair by pair in
    ! cfmm_jfar, so that only per-atom multipoles are held. Recomputing
-   ! costs ~15-20 % of a Fock build at present. QUICK_CFMM_STORE=1 / 0
+   ! costs a few % of a Fock build (per shell pair, shell_pair_moments). QUICK_CFMM_STORE=1 / 0
    ! forces storing / recomputing.
    logical, save :: cfmm_store = .false.
    double precision, save :: mom_mb = 0.0d0, mom_budget_mb = 0.0d0
@@ -319,16 +319,7 @@ contains
          allocate(mom(ncomp, naop))
          do p = 1, quick_spl%npair
             if (loff(p) < 0) cycle
-            a = cfmm_home(p)
-            do b = 1, nb(p)
-               nu = bfirst(p) + b - 1
-               do iao = 1, na(p)
-                  mu = afirst(p) + iao - 1
-                  o = loff(p) + (b-1)*na(p) + iao
-                  call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r)
-                  mom(:,o) = mtmp
-               enddo
-            enddo
+            call shell_pair_moments(p, xyz(:,cfmm_home(p)), mom(:, loff(p)+1 : loff(p)+na(p)*nb(p)))
          enddo
       endif
       deallocate(mtmp)
@@ -831,16 +822,16 @@ contains
       double precision, intent(inout) :: jfar(:,:)
       logical, intent(in), optional :: add
 
-      double precision, allocatable :: q(:,:), v(:,:), qn(:,:), mpq(:), qsum(:,:)
+      double precision, allocatable :: q(:,:), v(:,:), qn(:,:), qsum(:,:), mbuf(:,:)
       integer :: p, a, b, ia, ib, mu, nu, nc, n, k, ierr
       integer(int64) :: o
-      double precision :: f, val, rdum
+      double precision :: f, val
       logical :: addmode, stored
 
       ! stored moments (QUICK_CFMM_STORE=1) or recomputed pair by pair
       stored = allocated(mom)
       nc = (lt+1)*(lt+2)*(lt+3)/6
-      allocate(q(nc,natom), v(nc,natom), mpq(ncomp))
+      allocate(q(nc,natom), v(nc,natom), mbuf(ncomp, maxval(na)*maxval(nb)))
 
       ! atom multipoles Q from this rank's pairs (home atom its own, with far
       ! partners); the ranks' parts are summed, every rank needs all of Q
@@ -850,6 +841,7 @@ contains
          b = cfmm_home(p)
          f = 2.0d0
          if (quick_spl%ish(p) == quick_spl%jsh(p)) f = 1.0d0
+         if (.not. stored) call shell_pair_moments(p, xyz(:,b), mbuf)
          do ib = 1, nb(p)
             nu = bfirst(p) + ib - 1
             do ia = 1, na(p)
@@ -858,8 +850,7 @@ contains
                   o = loff(p) + (ib-1)*na(p) + ia
                   q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mom(1:nc,o)
                else
-                  call ao_pair_moments(mu, nu, xyz(:,b), mpq, rdum)
-                  q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mpq(1:nc)
+                  q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mbuf(1:nc,(ib-1)*na(p)+ia)
                endif
             enddo
          enddo
@@ -908,6 +899,7 @@ contains
       do p = 1, quick_spl%npair
          if (loff(p) < 0) cycle
          a = cfmm_home(p)
+         if (.not. stored) call shell_pair_moments(p, xyz(:,a), mbuf)
          do ib = 1, nb(p)
             nu = bfirst(p) + ib - 1
             do ia = 1, na(p)
@@ -916,8 +908,7 @@ contains
                   o = loff(p) + (ib-1)*na(p) + ia
                   val = sum(mom(1:nc,o) * v(1:nc,a) * cfac(1:nc))
                else
-                  call ao_pair_moments(mu, nu, xyz(:,a), mpq, rdum)
-                  val = sum(mpq(1:nc) * v(1:nc,a) * cfac(1:nc))
+                  val = sum(mbuf(1:nc,(ib-1)*na(p)+ia) * v(1:nc,a) * cfac(1:nc))
                endif
                if (addmode) then
                   ! a pair of one shell visits (mu,nu) and (nu,mu): add once
@@ -932,7 +923,7 @@ contains
          enddo
       enddo
 
-      deallocate(q, v, mpq)
+      deallocate(q, v, mbuf)
    end subroutine cfmm_jfar
 
 
@@ -1035,6 +1026,112 @@ contains
 
    ! int (x-A)^l1 (x-B)^l2 (x-H)^n exp(-a(x-A)^2 - b(x-B)^2) dx, without the
    ! exp(-ab/p (A-B)^2) factor (applied by the caller in 3D).
+   !------------------------------------------------------------------
+   ! Moments of every AO pair of shell pair p about h, mb(:, (ib-1)*na+ia)
+   ! for mu = afirst+ia-1, nu = bfirst+ib-1. The functions of a shell share
+   ! their exponents and contraction length, so the one-dimensional
+   ! moments are tabulated once per primitive pair and per power of x, y,
+   ! z, instead of once per AO pair; the result is the same as
+   ! ao_pair_moments for each AO pair, operation by operation.
+   !------------------------------------------------------------------
+   subroutine shell_pair_moments(p, h, mb)
+      use quick_basis_module, only: quick_basis, aexp, dcoeff, itype, ncontract
+      use quick_molspec_module, only: xyz
+      integer, intent(in) :: p
+      double precision, intent(in) :: h(3)
+      double precision, intent(out) :: mb(:,:)
+      integer :: i, j, c, d, ia, ib, mu, nu, mu0, nu0, la, lb, pa, pb, o
+      double precision :: a, b, pexp, ra(3), rb(3), w, kab
+      double precision, allocatable :: tab(:,:,:,:)
+
+      mu0 = afirst(p)
+      nu0 = bfirst(p)
+      la = maxval(itype(:, mu0:mu0+na(p)-1))
+      lb = maxval(itype(:, nu0:nu0+nb(p)-1))
+      allocate(tab(0:cfmm_lmax, 0:la, 0:lb, 3))
+      ra = xyz(:,quick_basis%ncenter(mu0))
+      rb = xyz(:,quick_basis%ncenter(nu0))
+      mb = 0.0d0
+      do i = 1, ncontract(mu0)
+         a = aexp(i,mu0)
+         do j = 1, ncontract(nu0)
+            b = aexp(j,nu0)
+            pexp = a + b
+            kab = exp(-a*b/pexp*sum((ra-rb)**2))
+            do d = 1, 3
+               do pb = 0, lb
+                  do pa = 0, la
+                     call mom1d_orders(pa, pb, a, b, ra(d), rb(d), h(d), tab(:,pa,pb,d))
+                  enddo
+               enddo
+            enddo
+            do ib = 1, nb(p)
+               nu = nu0 + ib - 1
+               do ia = 1, na(p)
+                  mu = mu0 + ia - 1
+                  w = dcoeff(i,mu)*dcoeff(j,nu)
+                  o = (ib-1)*na(p) + ia
+                  do c = 1, ncomp
+                     mb(c,o) = mb(c,o) + w * kab * tab(cx(c),itype(1,mu),itype(1,nu),1) &
+                          * tab(cy(c),itype(2,mu),itype(2,nu),2) * tab(cz(c),itype(3,mu),itype(3,nu),3)
+                  enddo
+               enddo
+            enddo
+         enddo
+      enddo
+      deallocate(tab)
+   end subroutine shell_pair_moments
+
+
+   !------------------------------------------------------------------
+   ! mom1d for n = 0 .. cfmm_lmax at once: the polynomial of mom1d is
+   ! built in the same order (powers of A, then of B, then n factors for
+   ! the moment), so keeping it and adding one factor per order gives the
+   ! same values as mom1d(l1, l2, n, ...) for every n, without rebuilding.
+   !------------------------------------------------------------------
+   subroutine mom1d_orders(l1, l2, a, b, xa, xb, xh, val)
+      integer, intent(in) :: l1, l2
+      double precision, intent(in) :: a, b, xa, xb, xh
+      double precision, intent(out) :: val(0:cfmm_lmax)
+      double precision :: pexp, xp, poly(0:l1+l2+cfmm_lmax), tmp(0:l1+l2+cfmm_lmax)
+      double precision :: g(0:l1+l2+cfmm_lmax)
+      integer :: deg, k, n
+
+      pexp = a + b
+      xp = (a*xa + b*xb)/pexp
+      do k = 0, l1+l2+cfmm_lmax, 2
+         g(k) = gmom(k, pexp)
+      enddo
+      poly = 0.0d0
+      poly(0) = 1.0d0
+      deg = 0
+      call mult(l1, xp - xa)
+      call mult(l2, xp - xb)
+      do n = 0, cfmm_lmax
+         if (n > 0) call mult(1, xp - xh)
+         val(n) = 0.0d0
+         do k = 0, deg, 2
+            val(n) = val(n) + poly(k) * g(k)
+         enddo
+      enddo
+   contains
+      subroutine mult(l, d)
+         integer, intent(in) :: l
+         double precision, intent(in) :: d
+         integer :: i, j
+         do i = 1, l
+            tmp(0:deg+1) = 0.0d0
+            do j = 0, deg
+               tmp(j+1) = tmp(j+1) + poly(j)
+               tmp(j)   = tmp(j)   + poly(j)*d
+            enddo
+            deg = deg + 1
+            poly(0:deg) = tmp(0:deg)
+         enddo
+      end subroutine mult
+   end subroutine mom1d_orders
+
+
    double precision function mom1d(l1, l2, n, a, b, xa, xb, xh) result(val)
       integer, intent(in) :: l1, l2, n
       double precision, intent(in) :: a, b, xa, xb, xh
