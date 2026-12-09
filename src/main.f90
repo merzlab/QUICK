@@ -478,11 +478,19 @@ contains
     ! (compare with the shell loops) also needs them.
     ! The shell-pair list and pattern screening are used when asked for:
     ! keyword PAIRLIST, or CFMM (keyword, or QUICK_CFMM=1), which needs
-    ! them. Otherwise DnC runs exactly as before, over the shell loops.
+    ! them, or one of the diagnostics that test them (QUICK_CFMM_CHECK,
+    ! QUICK_SCREEN_CHECK, QUICK_PAIR_ERI_CHECK, QUICK_SCREEN_STATS; they
+    ! would otherwise be ignored). Otherwise DnC runs exactly as before,
+    ! over the shell loops.
     logical function use_pair_list()
-        integer :: stat
-        call get_environment_variable('QUICK_CFMM', status=stat)
-        use_pair_list = quick_method%pairlist .or. quick_method%cfmm .or. (stat == 0 .or. stat == -1)
+        character(len=20), parameter :: vars(5) = [character(len=20) :: 'QUICK_CFMM', &
+             'QUICK_CFMM_CHECK', 'QUICK_SCREEN_CHECK', 'QUICK_PAIR_ERI_CHECK', 'QUICK_SCREEN_STATS']
+        integer :: stat, i
+        use_pair_list = quick_method%pairlist .or. quick_method%cfmm
+        do i = 1, size(vars)
+            call get_environment_variable(trim(vars(i)), status=stat)
+            if (stat == 0 .or. stat == -1) use_pair_list = .true.
+        enddo
     end function use_pair_list
 
     logical function pair_list_only()
