@@ -875,8 +875,12 @@ check_energy()
   # block (electronic/nuclear/total energy, the Fermi energy value itself) still
   # agrees well inside tolerance. Excluded here so that platform-dependent
   # iteration-count noise cannot fail an otherwise-matching energy test.
-  awk '/Begin Energy Calculation/,/End Energy calculation/ {print}' "$1.ref.out" | grep -v "N\.C\. Cycles" > "$1.ref.ene"
-  awk '/Begin Energy Calculation/,/End Energy calculation/ {print}' "$1.out" | grep -v "N\.C\. Cycles" > "$1.ene"
+  # CFMM far-field jobs (DnC with the CFMM keyword) also print per-cycle
+  # "CFMM:" and "CFMM SETUP:" diagnostic lines here: timings, quartet counts
+  # (reported as "on the GPU" by GPU builds) and setup sizes. They are not
+  # energies and are excluded for the same reason.
+  awk '/Begin Energy Calculation/,/End Energy calculation/ {print}' "$1.ref.out" | grep -v -e "N\.C\. Cycles" -e "^ CFMM" > "$1.ref.ene"
+  awk '/Begin Energy Calculation/,/End Energy calculation/ {print}' "$1.out" | grep -v -e "N\.C\. Cycles" -e "^ CFMM" > "$1.ene"
 
   "$2/dacdif" -k -a '4.0e-5' "$1.ref.ene" "$1.ene" | tee -a "$3"
 }
