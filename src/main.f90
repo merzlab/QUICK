@@ -269,8 +269,9 @@
         ! List of significant shell pairs for divide and conquer, built
         ! without the dense tables; checked against them when they exist.
         ! Every MPI rank builds the same list (and the screening data), so
-        ! that each can take its share of the pair-list Fock build.
-        if (quick_method%DIVCON .or. quick_method%DCMP2only) then
+        ! that each can take its share of the pair-list Fock build. Only
+        ! with PAIRLIST or CFMM (use_pair_list).
+        if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. use_pair_list()) then
             SAFE_CALL(build_shell_pair_list(ierr))
             if (dense_prim_tables .and. master) call check_shell_pair_list(iOutFile)
             ! integral screening on the DnC patterns instead of the dense
@@ -475,10 +476,19 @@ contains
     ! gradients, optimization, frequencies, MP2, DFT, conventional SCF or
     ! GPU, all of which use the dense tables. QUICK_PAIR_ERI_CHECK
     ! (compare with the shell loops) also needs them.
+    ! The shell-pair list and pattern screening are used when asked for:
+    ! keyword PAIRLIST, or CFMM (keyword, or QUICK_CFMM=1), which needs
+    ! them. Otherwise DnC runs exactly as before, over the shell loops.
+    logical function use_pair_list()
+        integer :: stat
+        call get_environment_variable('QUICK_CFMM', status=stat)
+        use_pair_list = quick_method%pairlist .or. quick_method%cfmm .or. (stat == 0 .or. stat == -1)
+    end function use_pair_list
+
     logical function pair_list_only()
         integer :: stat
 
-        pair_list_only = quick_method%DIVCON .and. quick_method%HF .and. &
+        pair_list_only = use_pair_list() .and. quick_method%DIVCON .and. quick_method%HF .and. &
              .not. (quick_method%DCMP2only .or. quick_method%MP2 .or. quick_method%DFT .or. &
                     quick_method%opt .or. quick_method%grad .or. quick_method%freq .or. &
                     quick_method%nodirect)
@@ -500,7 +510,7 @@ contains
     logical function screen_eligible()
         integer :: stat
 
-        screen_eligible = quick_method%DIVCON .and. quick_method%HF .and. &
+        screen_eligible = use_pair_list() .and. quick_method%DIVCON .and. quick_method%HF .and. &
              .not. (quick_method%DCMP2only .or. quick_method%MP2 .or. quick_method%DFT .or. &
                     quick_method%opt .or. quick_method%grad .or. quick_method%freq .or. &
                     quick_method%nodirect)

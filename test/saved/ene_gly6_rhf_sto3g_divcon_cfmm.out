@@ -40,7 +40,7 @@
 | If you have any comments or queries, please reach out to us on GitHub issues or discussion sections:     
 | https://github.com/merzlab/QUICK.                                                                        
 |                                                                                                          
-| TASK STARTS ON: Wed Dec  9 00:01:20 2026
+| TASK STARTS ON: Wed Dec  9 14:30:20 2026
 | INPUT FILE :    ene_gly6_rhf_sto3g_divcon_cfmm.in
 | OUTPUT FILE:    ene_gly6_rhf_sto3g_divcon_cfmm.out
 | BASIS SET PATH: /path/to/quick/install/basis
@@ -52,6 +52,7 @@
  METHOD = HARTREE FOCK
  DIRECT SCF 
  SAD INITAL GUESS 
+ SHELL-PAIR LIST AND PATTERN SCREENING (DIVIDE AND CONQUER) 
  CFMM FAR-FIELD COULOMB (DIVIDE AND CONQUER) 
  USE DIIS SCF
  PRINT ENERGY EVERY CYCLE
@@ -291,52 +292,52 @@ NBasis Max=  86
  CFMM SETUP: AO-pair moments stored (13.6 MB; budget CFMM_MEM = 2000 MB; budget)
  CFMM: exact quartets 126258, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =  -3.66901033E-02  AFTER  29 N.C. Cycles
-|  1      -1301.624085014      ------         0.622     1        0.00      0.60      0.00    0.1695E+01  0.6889E-01  0.1209E+01
- CFMM: exact quartets 363398, far-field J cpu s    0.006 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
+|  1      -1301.624085014      ------         0.629     1        0.00      0.61      0.00    0.1695E+01  0.6889E-01  0.1209E+01
+ CFMM: exact quartets 363398, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   9.85736210E-02  AFTER  26 N.C. Cycles
-|  2      -1298.257531199  -.336655E+01       1.104     2        0.00      1.08      0.00    0.2203E+00  0.2507E-01  0.6084E+00
+|  2      -1298.257531199  -.336655E+01       1.112     2        0.00      1.09      0.00    0.2203E+00  0.2507E-01  0.6084E+00
  CFMM: exact quartets 331701, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   4.54482331E-02  AFTER  28 N.C. Cycles
-|  3      -1299.115835621  0.858304E+00       1.038     3        0.00      1.02      0.00    0.1431E+00  0.1007E-01  0.1982E+00
+|  3      -1299.115835621  0.858304E+00       1.048     3        0.00      1.03      0.00    0.1431E+00  0.1007E-01  0.1982E+00
  CFMM: exact quartets 316517, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   2.21968329E-02  AFTER  28 N.C. Cycles
-|  4      -1299.469960338  0.354125E+00       0.994     4        0.00      0.97      0.00    0.2667E-01  0.3167E-02  0.6822E-01
+|  4      -1299.469960338  0.354125E+00       1.007     4        0.00      0.99      0.00    0.2667E-01  0.3167E-02  0.6822E-01
  CFMM: exact quartets 291014, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.03071885E-02  AFTER  23 N.C. Cycles
-|  5      -1299.495745581  0.257852E-01       0.940     5        0.00      0.92      0.00    0.1321E-01  0.1244E-02  0.2597E-01
+|  5      -1299.495745581  0.257852E-01       0.946     5        0.00      0.93      0.00    0.1321E-01  0.1244E-02  0.2597E-01
  CFMM: exact quartets 268566, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.22785127E-02  AFTER  27 N.C. Cycles
-|  6      -1299.500257805  0.451222E-02       0.887     6        0.00      0.87      0.00    0.5254E-02  0.8685E-03  0.1938E-01
+|  6      -1299.500257805  0.451222E-02       0.889     6        0.00      0.87      0.00    0.5254E-02  0.8685E-03  0.1938E-01
  CFMM: exact quartets 254882, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.27611287E-02  AFTER  29 N.C. Cycles
-|  7      -1299.501614675  0.135687E-02       0.851     7        0.00      0.83      0.00    0.5255E-02  0.3155E-03  0.6698E-02
+|  7      -1299.501614675  0.135687E-02       0.859     7        0.00      0.84      0.00    0.5255E-02  0.3155E-03  0.6698E-02
  CFMM: exact quartets 232678, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.24613961E-02  AFTER  28 N.C. Cycles
-|  8      -1299.501802112  0.187437E-03       0.795     8        0.00      0.77      0.00    0.5244E-02  0.1616E-03  0.3105E-02
+|  8      -1299.501802112  0.187437E-03       0.800     8        0.00      0.78      0.00    0.5244E-02  0.1616E-03  0.3105E-02
  CFMM: exact quartets 217566, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.23815583E-02  AFTER  26 N.C. Cycles
-|  9      -1299.501838452  0.363402E-04       0.757     9        0.00      0.74      0.00    0.5237E-02  0.5762E-04  0.1079E-02
+|  9      -1299.501838452  0.363402E-04       0.763     9        0.00      0.74      0.00    0.5237E-02  0.5762E-04  0.1079E-02
  CFMM: exact quartets 196669, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.25099559E-02  AFTER  29 N.C. Cycles
-| 10      -1299.501842886  0.443326E-05       0.712    --        0.00      0.69      0.00    0.5237E-02  0.1234E-04  0.3156E-03
+| 10      -1299.501842886  0.443326E-05       0.709    --        0.00      0.69      0.00    0.5237E-02  0.1234E-04  0.3156E-03
  CFMM: exact quartets 168892, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.24795029E-02  AFTER  28 N.C. Cycles
-| 11      -1299.501843351  0.464969E-06       0.625    --        0.00      0.61      0.00    0.5237E-02  0.7267E-05  0.2362E-03
+| 11      -1299.501843351  0.464969E-06       0.630    --        0.00      0.61      0.00    0.5237E-02  0.7267E-05  0.2362E-03
  CFMM: exact quartets 153865, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.24865014E-02  AFTER  26 N.C. Cycles
-| 12      -1299.501843470  0.118827E-06       0.584    --        0.00      0.57      0.00    0.5237E-02  0.4610E-05  0.1148E-03
+| 12      -1299.501843470  0.118827E-06       0.590    --        0.00      0.57      0.00    0.5237E-02  0.4610E-05  0.1148E-03
  CFMM: exact quartets 144626, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.24781144E-02  AFTER  28 N.C. Cycles
-| 13      -1299.501843538  0.680925E-07       0.563    --        0.00      0.54      0.00    0.5237E-02  0.2908E-05  0.9496E-04
+| 13      -1299.501843538  0.680925E-07       0.565    --        0.00      0.54      0.00    0.5237E-02  0.2908E-05  0.9496E-04
  CFMM: exact quartets 132589, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.24789985E-02  AFTER  28 N.C. Cycles
-| 14      -1299.501843549  0.114169E-07       0.541    --        0.00      0.52      0.00    0.5237E-02  0.1916E-05  0.4459E-04
+| 14      -1299.501843549  0.114169E-07       0.537    --        0.00      0.52      0.00    0.5237E-02  0.1916E-05  0.4459E-04
  CFMM: exact quartets 124802, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.24767862E-02  AFTER  25 N.C. Cycles
-| 15      -1299.501843564  0.151658E-07       0.510    --        0.00      0.49      0.00    0.5237E-02  0.1236E-05  0.3858E-04
+| 15      -1299.501843564  0.151658E-07       0.507    --        0.00      0.49      0.00    0.5237E-02  0.1236E-05  0.3858E-04
  CFMM: exact quartets 114608, far-field J cpu s    0.005 (0 box and 80 atom interactions), max |P| outside the density pattern =  0.000E+00
 E(Fermi)    =   3.24768885E-02  AFTER  29 N.C. Cycles
-| 16      -1299.501843566  0.204773E-08       0.487    --        0.00      0.47      0.00    0.5237E-02  0.8226E-06  0.1803E-04
+| 16      -1299.501843566  0.204773E-08       0.481    --        0.00      0.46      0.00    0.5237E-02  0.8226E-06  0.1803E-04
 | ------------------------------------------------------------------------------------------------------------------------
 | REACH CONVERGENCE AFTER  16 CYCLES
 | MAX ERROR = 0.523718E-02   RMS CHANGE = 0.822636E-06   MAX CHANGE = 0.180322E-04
@@ -352,17 +353,17 @@ E(Fermi)    =   3.24768885E-02  AFTER  29 N.C. Cycles
  @ Output Timing Information
 
 ------------- TIMING ---------------
-| INITIAL GUESS TIME  =     0.077349000(  0.64%)
-| TOTAL SCF TIME      =    12.020419000( 99.39%)
-|       TOTAL OP TIME      =    11.702811000( 96.76%)
-|             TOTAL 1e TIME      =     0.012387000(  0.10%)
-|             TOTAL 2e TIME      =    11.676426000( 96.54%)
-|       TOTAL DII TIME      =     0.005394000(  0.04%)
-|             TOTAL DC DIAG TIME =     0.045297000(  0.37%)
-| TOTAL TIME          =    12.094663000
+| INITIAL GUESS TIME  =     0.074579000(  0.61%)
+| TOTAL SCF TIME      =    12.086029000( 99.41%)
+|       TOTAL OP TIME      =    11.767187000( 96.79%)
+|             TOTAL 1e TIME      =     0.012305000(  0.10%)
+|             TOTAL 2e TIME      =    11.741008000( 96.58%)
+|       TOTAL DII TIME      =     0.005448000(  0.04%)
+|             TOTAL DC DIAG TIME =     0.044717000(  0.37%)
+| TOTAL TIME          =    12.157382000
 ------------------------------------
-| Job cpu time:  0 days  0 hours  0 minutes 12.1 seconds.
+| Job cpu time:  0 days  0 hours  0 minutes 12.2 seconds.
 
  @ Finish Output Timing Information
 
-| Normal Termination. Task Finished on: Wed Dec  9 00:01:32 2026
+| Normal Termination. Task Finished on: Wed Dec  9 14:30:32 2026

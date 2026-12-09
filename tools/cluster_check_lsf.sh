@@ -181,24 +181,26 @@ log "regression suite:"
 grep -A9 "Test Summary" "$TOP/check-$TAG.runtest.log" >> "$SUM" || log "  (no summary - see check-$TAG.runtest.log)"
 
 # ---- smoke test of the new DnC features ---------------------------------
-# On serial builds the pair-list screening and the CFMM far field are
-# active; on MPI and GPU builds they switch themselves off and the run
-# must still give the plain DnC energy.
+# gly6 three times: plain DnC (the shell loops, as before), PAIRLIST (shell-
+# pair list and pattern screening) and CFMM (far field; implies PAIRLIST).
+# All three must give the plain DnC energy. The pattern screening runs on
+# CPU builds only; the GPU keeps its own screening.
 S=$TOP/check-$TAG.smoke
 mkdir -p "$S" && cd "$S"
-cp "$TOP/test/ene_gly6_rhf_sto3g_divcon_atom.in" plain.in
-cp "$TOP/test/ene_gly6_rhf_sto3g_divcon_atom.in" cfmm.in
+G="$TOP/test/ene_gly6_rhf_sto3g_divcon_atom.in"
+cp "$G" plain.in
+sed '1s/$/ PAIRLIST/' "$G" > pairlist.in
+sed '1s/$/ CFMM/' "$G" > cfmm.in
 case $KIND in
   serial)  RUN="quick" ;;
   mpi)     RUN="$MPI_LAUNCH quick.MPI" ;;
   cuda)    RUN="quick.cuda" ;;
   cudampi) RUN="$MPI_LAUNCH quick.cuda.MPI" ;;
 esac
-$RUN plain.in > plain.log 2>&1
-QUICK_CFMM=1 $RUN cfmm.in > cfmm.log 2>&1
+for n in plain pairlist cfmm; do $RUN $n.in > $n.log 2>&1; done
 REF=$(grep 'TOTAL ENERGY' "$TOP/test/saved/ene_gly6_rhf_sto3g_divcon_atom.out" | awk '{print $NF}')
 log "smoke test (gly6 DnC, reference $REF):"
-for n in plain cfmm; do
+for n in plain pairlist cfmm; do
   log "  $n: E=$(grep 'TOTAL ENERGY' $n.out | awk '{print $NF}')  normal=$(grep -c 'Normal Termination' $n.out)" \
       "  pair-screening line: $(grep -c 'DnC PAIR SCREENING' $n.out)  CFMM lines: $(grep -c '^ CFMM' $n.out)"
 done

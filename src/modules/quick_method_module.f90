@@ -118,7 +118,8 @@ module quick_method_module
         logical :: mfccchg = .false.   ! read per-residue charge overrides (MFCCCHG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
-        logical :: cfmm = .false.      ! DnC HF: CFMM far-field Coulomb (CFMM)
+        logical :: pairlist = .false.  ! DnC HF: shell-pair list and pattern screening (PAIRLIST)
+        logical :: cfmm = .false.      ! DnC HF: CFMM far-field Coulomb (CFMM); implies PAIRLIST
         integer :: cfmm_l = -1         ! its multipole order (CFMM_L=n); -1: default
         integer :: cfmm_mem = -1       ! MB allowed for stored moments (CFMM_MEM=n); -1: default
 
@@ -305,6 +306,7 @@ module quick_method_module
             call MPI_BCAST(self%mfccrpt,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mfccchg,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%densdiis,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%pairlist,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%cfmm,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%cfmm_l,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%cfmm_mem,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -479,6 +481,7 @@ module quick_method_module
             if (self%mfccrpt) write(io,'(" REUSE ONE MFCC FRAGMENT SCF PER REPEATED SPECIES (RPT) ")')
             if (self%mfccchg) write(io,'(" PER-RESIDUE CHARGE OVERRIDES FROM <stem>.charges (MFCCCHG) ")')
             if (self%densdiis) write(io,'(" DIIS ON THE DENSITY RESIDUAL (DIVIDE AND CONQUER) ")')
+            if (self%pairlist) write(io,'(" SHELL-PAIR LIST AND PATTERN SCREENING (DIVIDE AND CONQUER) ")')
             if (self%cfmm) then
                if (self%cfmm_l >= 0) then
                   write(io,'(" CFMM FAR-FIELD COULOMB (DIVIDE AND CONQUER), ORDER L = ",i0)') self%cfmm_l
@@ -687,7 +690,10 @@ module quick_method_module
             ! fragment has an odd electron count and cannot be solved at all.
             if (found_keyword(keyWD,'MFCCCHG'))    self%mfccchg=.true.
             if (found_keyword(keyWD,'DENSDIIS'))   self%densdiis=.true.
+            if (found_keyword(keyWD,'PAIRLIST'))   self%pairlist=.true.
             if (found_keyword(keyWD,'CFMM'))       self%cfmm=.true.
+            ! the far field needs the shell-pair list
+            if (self%cfmm) self%pairlist=.true.
             if (found_keyword(keyWD,'CFMM_MEM')) then
                call read(keyWD,'CFMM_MEM', self%cfmm_mem)
                if (self%cfmm_mem < 0) then
@@ -1179,6 +1185,7 @@ module quick_method_module
             self%mfccrpt = .false.     ! reuse one SCF per repeated species (MFCC RPT)
             self%mfccchg = .false.     ! per-residue charge overrides (MFCCCHG)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
+            self%pairlist = .false.    ! shell-pair list and pattern screening for DnC HF (PAIRLIST)
             self%cfmm = .false.        ! CFMM far-field Coulomb for DnC HF (CFMM)
             self%cfmm_l = -1           ! CFMM multipole order (CFMM_L=n), -1: default
             self%cfmm_mem = -1         ! CFMM moment memory budget in MB (CFMM_MEM=n), -1: default
