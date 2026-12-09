@@ -55,6 +55,9 @@ subroutine inidivcon(natomsaved)
                                  iMmChgFile, mmChgFileName
   use quick_mm_embed_module, only: mm_embed_read, mm_embed_alloc_scratch, mm_embed_report, &
                                    mm_embed_check_order, mm_embed_build_bonds, &
+                                   dnc_build_caps, dnc_build_cap_basis_map, &
+                                   dnc_build_submols, dnc_check_frag_basis, &
+                                   dnc_cap_in_operator, dnc_cap_z, &
                                    mm_bond_count, mm_bond_at, &
                                    mm_embed_build_pairmap, mm_pair_active, &
                                    mm_embed_build_distmap, mm_dist_active
@@ -71,13 +74,20 @@ subroutine inidivcon(natomsaved)
   ! original implicit types.
   double precision :: dis, rmin
   integer :: i, icc, ii, iiii, io, itemp, itt, j, j2, jblockatom, jj, jnum, &
-             jtemp, jtt, jtt2, k1, k2, kk, m1, m2, m10, m20, nntemp, iblockatom
+             jtemp, jtt, jtt2, k1, k2, kk, nntemp, iblockatom
 
   integer :: mmierr                           ! MMEMBED charge-file/partition status
   integer :: mmnadd, mmbefore                 ! MMEMBED bond-completion bookkeeping
   logical, allocatable :: mmgrow(:)           ! MMEMBED subsystem membership scratch
 
   double precision rbuffer1,rbuffer2
+  ! Dual buffer (DNCRB2 > DNCRB): dcbuffer1 is the inner buffer, the only one
+  ! paired with the core in the density, Fermi level and energy; dcbuffer2 is
+  ! the outer shell, which joins the subsystem SCF and nothing else.
+  logical :: dualbuf
+  integer :: nouter
+  integer, allocatable :: dcrole(:)           ! 1 core, 2 inner buffer, 0 otherwise
+  logical, allocatable :: ininner(:)          ! inner-subsystem membership scratch
 
   character*6,allocatable:: sn(:)             ! series no.
   double precision,allocatable::coord(:,:)    ! cooridnates
@@ -253,6 +263,15 @@ subroutine inidivcon(natomsaved)
 
      if(quick_method%ifragbasis.lt.4) then
      write(iOutfile,'("RBuffer=",f7.2," A")') rbuffer1
+     endif
+
+     dualbuf = (quick_method%ifragbasis.lt.4) .and. (rbuffer2.gt.0.0d0)
+     if (dualbuf) then
+        if (rbuffer2.le.rbuffer1) then
+           call PrtErr(iOutFile,'DNCRB2 is the outer buffer radius and must be larger than DNCRB.')
+           call quick_exit(iOutFile,1)
+        endif
+        write(iOutfile,'("RBuffer2=",f7.2," A  (dual buffer: SCF to RBuffer2, density/Fermi/energy from RBuffer)")') rbuffer2
      endif
 
      !-------------------MPI/MASTER---------------------------------------
@@ -737,6 +756,17 @@ subroutine inidivcon(natomsaved)
            enddo
         enddo
 
+        ! Park each survivor's inner subsystem (core + inner buffer, the
+        ! first dcsubn1 entries before sorting) in dcbuffer2, which is
+        ! rebuilt below anyway. The sort that follows loses the split.
+        do i=1,nsurv
+           dcbuffer2n(i)=dcsubn1(isurv(i))
+           dcbuffer2(i,1:dcbuffer2n(i))=dcsub(isurv(i),1:dcsubn1(isurv(i)))
+        enddo
+        do i=1,nsurv
+           dcsubn1(i)=dcbuffer2n(i)
+        enddo
+
         ! we finish dccore, now we will work on dcsub
         do i=1,nsurv
            temp1d(i)=dcsubn(isurv(i))
@@ -810,15 +840,30 @@ subroutine inidivcon(natomsaved)
            write(iOutfile,'(a)')
            call flush(iOutfile)
         endif
+        ! Split each buffer into inner (in the parked inner subsystem) and
+        ! outer. Without DNCRB2 the inner subsystem is the whole subsystem, so
+        ! dcbuffer2 comes out empty and dcbuffer1 is dcsub minus the core.
+        allocate(ininner(natomt))
+        ininner = .false.
         do i=1,np
-           dcbuffer1n(i)=dcsubn(i)-dccoren(i) ! nbuffer=nsub-ndccore
-           tempinteger=0
+           do j=1,dcbuffer2n(i)
+              ininner(dcbuffer2(i,j)) = .true.
+           enddo
+           dcbuffer1n(i)=0
+           dcbuffer2n(i)=0
            do j=1,dcsubn(i)
               if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle ! that atom belongs to core, so cycle
-              tempinteger=tempinteger+1
-              dcbuffer1(i,tempinteger)=dcsub(i,j)
+              if (ininner(dcsub(i,j))) then
+                 dcbuffer1n(i)=dcbuffer1n(i)+1
+                 dcbuffer1(i,dcbuffer1n(i))=dcsub(i,j)
+              else
+                 dcbuffer2n(i)=dcbuffer2n(i)+1
+                 dcbuffer2(i,dcbuffer2n(i))=dcsub(i,j)
+              endif
            enddo
+           ininner = .false.
         enddo
+        deallocate(ininner)
 
      endif divcon_elimination
 
@@ -845,7 +890,13 @@ subroutine inidivcon(natomsaved)
      ! divide and conquer can also request -- that is what allows a
      ! like-for-like reference with the same partition.
      !-----------------------------------------------------------------!
-     if (quick_method%bondcomplete) then
+     ! The bond lists themselves are needed by two independent features, so
+     ! they are built for either: BONDCOMPLETE grows the subsystems with them,
+     ! and the MMANNIH diagnostic walks them outward from the QM region to find
+     ! the boundary charges to delete. Built once, here, because mm_embed_free
+     ! deliberately does not release them.
+     if (quick_method%bondcomplete .or. quick_method%mmannih .gt. 0 .or. &
+         quick_method%dnccap .or. quick_method%mmcomp) then
         ! mm_embed_build_bonds takes ierr as intent(inout) and writes it only
         ! on failure, so it must start at zero.
         mmierr = 0
@@ -854,7 +905,9 @@ subroutine inidivcon(natomsaved)
            call PrtErr(iOutFile,'Could not build the MM embedding covalent bond lists.')
            call quick_exit(iOutFile,1)
         endif
+     endif
 
+     if (quick_method%bondcomplete) then
         allocate(mmgrow(natomt))
         mmnadd = 0
         do i=1,np
@@ -887,7 +940,19 @@ subroutine inidivcon(natomsaved)
            do j=1,dcsubn(i)
               dcsub(i,j) = temp1d(j)
            enddo
-           ! buffer1 is dcsub minus the core, so it has to be rebuilt.
+           ! buffer1 is dcsub minus the core, so it has to be rebuilt. With a
+           ! dual buffer the added atoms lie beyond the outer shell, so the
+           ! inner buffer is unchanged and only the outer one is rebuilt.
+           if (dualbuf) then
+              dcbuffer2n(i) = 0
+              do j=1,dcsubn(i)
+                 if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle
+                 if(Any(dcbuffer1(i,1:dcbuffer1n(i)).eq.dcsub(i,j))) cycle
+                 dcbuffer2n(i) = dcbuffer2n(i) + 1
+                 dcbuffer2(i,dcbuffer2n(i)) = dcsub(i,j)
+              enddo
+              cycle
+           endif
            dcbuffer1n(i) = dcsubn(i) - dccoren(i)
            tempinteger = 0
            do j=1,dcsubn(i)
@@ -901,6 +966,20 @@ subroutine inidivcon(natomsaved)
            &" atom(s) added across ",i0," fragments (mean ",f6.2,")")') &
            mmnadd, np, dble(mmnadd)/dble(max(np,1))
         call flush(iOutfile)
+     endif
+
+     ! DNCCAP: cap every bond that crosses a subsystem boundary. Placed here
+     ! because dcsub is final -- elimination has run and BONDCOMPLETE, if it
+     ! was asked for, has already grown the subsystems, so the crossings being
+     ! capped are the ones the method will actually cut.
+     if (quick_method%dnccap) then
+        mmierr = 0
+        call dnc_build_caps(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'Could not build the DnC subsystem cap geometry.')
+           call quick_exit(iOutFile,1)
+        endif
+        call flush(iOutFile)
      endif
 
      !-----------------------------------------------------------------!
@@ -920,6 +999,46 @@ subroutine inidivcon(natomsaved)
      do i=1,np
         NNmax=max(NNmax,nbasisdc(i))
      enddo
+
+     ! DNCCAP step 2: build the extended per-fragment index space and let it
+     ! raise NNmax, so the per-fragment arrays allocated below are big enough
+     ! for the cap block. Placed here because nbasisdc and NNmax have just
+     ! been computed from the final partition and the allocations have not
+     ! happened yet.
+     if (quick_method%dnccap) then
+        ! Route (a) step 4b switch. Mirrored into the module from the keyword
+        ! here, once, so the operator build has one flag to read and does not
+        ! have to reach for quick_method in the inner loop.
+        dnc_cap_in_operator = quick_method%dnccapop
+        dnc_cap_z           = quick_method%dnccapz
+        if (quick_method%dnccapz .ne. 1.0d0) &
+           write(iOutFile,'(" DNCCAP: cap nuclear charge set to ",f10.6, &
+              &" (1.0 is a real hydrogen; 0.0 is a ghost atom)")') quick_method%dnccapz
+        mmierr = 0
+        call dnc_build_cap_basis_map(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'Could not build the DnC cap basis index space.')
+           call quick_exit(iOutFile,1)
+        endif
+        mmierr = 0
+        call dnc_build_submols(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'Could not build the DnC capped sub-molecule atom lists.')
+           call quick_exit(iOutFile,1)
+        endif
+        ! DNCCAP step 2c: build each fragment's own basis over its capped
+        ! sub-molecule and check it against the global basis. Done here, once,
+        ! rather than inside the SCF loop, and the global basis is restored
+        ! before this returns -- so a failure is caught before any fragment
+        ! operator is built on a wrong basis.
+        mmierr = 0
+        call dnc_check_frag_basis(iOutFile, mmierr)
+        if (mmierr /= 0) then
+           call PrtErr(iOutFile,'The DnC per-fragment basis failed its check against the global basis.')
+           call quick_exit(iOutFile,1)
+        endif
+        call flush(iOutFile)
+     endif
 
      ! Max atoms in any one fragment's dcsub, now that elimination has settled
      ! and dcsubn holds its final values -- sizes dclogic (below) to exactly
@@ -1000,6 +1119,12 @@ subroutine inidivcon(natomsaved)
 !  allocate(codcsub(NNmax,NNmax,np))
 !  allocate(codcsubtran(NNmax,NNmax,np))
 
+  ! NOTE: the PDCSub / PDCSubtran zeroing that upstream put here has moved
+  ! down to the allocation block below. It arrived in the merge sitting
+  ! directly after upstream's "allocate(Pdcsub(np,NNmax,NNmax))" on this line,
+  ! but those allocations are now deferred until nfrags is known, so leaving
+  ! the zeroing here assigned to two unallocated allocatables.
+
    if (quick_method%UNRST) then
       ! Moved below, next to the alpha set: these are sized by this rank's
       ! fragment count, which is not known until mpi_setup_inidivcon has run.
@@ -1072,20 +1197,29 @@ subroutine inidivcon(natomsaved)
         enddo
      enddo
 
+     ! dclogic(itt,a,b)=1 excludes the pair from the density and the energy.
+     ! A pair is kept only if one atom is core and the other is core or inner
+     ! buffer -- exactly the pairs dcoverlap counts. Without DNCRB2 dcsub is
+     ! core + buffer1, so this reduces to excluding buffer1-buffer1 pairs.
+     allocate(dcrole(natomt))
+     dcrole = 0
      do itt=1,np
+        do j=1,dcbuffer1n(itt)
+           dcrole(dcbuffer1(itt,j)) = 2
+        enddo
+        do j=1,dccoren(itt)
+           dcrole(dccore(itt,j)) = 1
+        enddo
         do jtt=1,dcsubn(itt)
            Iblockatom=dcsub(itt,jtt)
            do jtt2=1,dcsubn(itt)
               Jblockatom=dcsub(itt,jtt2)
-              do m1=1,dcbuffer1n(itt)
-                 m10=dcbuffer1(itt,m1)
-                 do m2=1,dcbuffer1n(itt)
-                    m20=dcbuffer1(itt,m2)
-                    if(Iblockatom.eq.m10.and.Jblockatom.eq.m20)then
-                       dclogic(itt,jtt,jtt2)=1
-                    endif
-                 enddo
-              enddo
+              if ((dcrole(Iblockatom).eq.1 .and. dcrole(Jblockatom).ge.1) .or. &
+                  (dcrole(Jblockatom).eq.1 .and. dcrole(Iblockatom).ge.1)) then
+                 dclogic(itt,jtt,jtt2)=0
+              else
+                 dclogic(itt,jtt,jtt2)=1
+              endif
 
               do itemp=kshells(Iblockatom),kshellf(Iblockatom)
                  do jtemp=kshells(Jblockatom),kshellf(Jblockatom)
@@ -1095,7 +1229,21 @@ subroutine inidivcon(natomsaved)
               enddo
            enddo
         enddo
+        do jtt=1,dcsubn(itt)
+           dcrole(dcsub(itt,jtt)) = 0
+        enddo
      enddo
+     deallocate(dcrole)
+
+     if (dualbuf) then
+        nouter = 0
+        do itt=1,np
+           nouter = nouter + dcbuffer2n(itt)
+        enddo
+        write(iOutfile,'(" DUAL BUFFER: ",i0," outer-shell atoms over ",i0, &
+           &" subsystems (mean ",f7.2,"); they enter the SCF only")') &
+           nouter, np, dble(nouter)/dble(max(np,1))
+     endif
 
      !-------------------MPI/MASTER---------------------------------------
   endif masterwork_inidivcon_setvar
@@ -1138,6 +1286,17 @@ subroutine inidivcon(natomsaved)
    allocate(Xdcsub(NNmax,NNmax,nfrags))
    allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
    allocate(evaldcsub(NNmax,nfrags))
+
+   ! Zero the per-fragment density. The plain path overwrites every element it
+   ! ever reads before reading it, so this changes nothing there. Under
+   ! DNCCAPOP it matters: the first operator build runs before the first Fermi
+   ! search, and it reads the cap block of PDCSub for the cap rows and columns
+   ! of its density. Without this that first read is of uninitialised memory.
+   !
+   ! Has to be here, not at upstream's original spot further up: these two are
+   ! only allocated on the line above now.
+   Pdcsub = 0.0d0
+   Pdcsubtran = 0.0d0
 
    ! The beta set has to be distributed on the same footing as the alpha set.
    ! Leaving it global while the alpha arrays are local would mean uelectdiisdc
@@ -1730,12 +1889,14 @@ subroutine divideX
 #if defined(MPIV)
    use quick_mpi_module, only: bMPI, quick_comm_rank
 #endif
+  use quick_method_module, only: quick_method
+  use quick_mm_embed_module, only: ndcbas
   implicit none
 
   ! Former implicit locals, declared explicitly with no change to their
   ! original implicit types. "sum" shadows the SUM intrinsic within this
   ! scope, exactly as it did implicitly before.
-  integer :: nbasissave, itt, iixiao, jjxiao, i, j, k
+  integer :: nbasissave, itt, iixiao, jjxiao, i, j, k, nk
   double precision :: sum
   double precision :: Sminhalf(nbasis), &
        V(3,nbasis)
@@ -1762,13 +1923,23 @@ subroutine divideX
 #endif
      ! XIAO HE reconsider
 
-     nbasis=nbasisdc(itt)
+     ! DNCCAPOP (route (a) step 4b): orthogonalise the fragment's FULL capped
+     ! index space. SMatrixDCSub holds the capped overlap by then
+     ! (dnc_fill_capped_overlap, called from getEnergy just above), and every
+     ! per-fragment array here is sized by NNmax, which step 2 raised to
+     ! ndcbas_max. Without DNCCAPOP this is nbasisdc(itt) and nothing changes.
+     if (quick_method%dnccapop) then
+        nk = ndcbas(itt)
+     else
+        nk = nbasisdc(itt)
+     endif
+     nbasis=nk
 
-     allocate(Odcsubtemp(nbasisdc(itt),nbasisdc(itt)))
-     allocate(VECtemp(nbasisdc(itt),nbasisdc(itt)))
-     allocate(Vtemp(3,nbasisdc(itt)))
-     allocate(EVAL1temp(nbasisdc(itt)))
-     allocate(IDEGEN1temp(nbasisdc(itt)))
+     allocate(Odcsubtemp(nk,nk))
+     allocate(VECtemp(nk,nk))
+     allocate(Vtemp(3,nk))
+     allocate(EVAL1temp(nk))
+     allocate(IDEGEN1temp(nk))
 
      do iixiao=1,nbasis
         do jjxiao=1,nbasis

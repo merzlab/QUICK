@@ -34,6 +34,33 @@ module quick_mfcc_module
     ! bridge, so the count is now carried explicitly.
     integer :: nmfcccap = 0
 
+    !-----------------------------------------------------------------!
+    ! MFCC total energy, accumulated over the sub-molecule SCFs.       !
+    !                                                                  !
+    !   E(MFCC) = sum E(fragment) - sum E(concap)                      !
+    !             + sum [ E(I union J) - E(I) - E(J) ]                 !
+    !                                                                  !
+    ! the last sum running over the non-sequential connection blocks,  !
+    ! which is the same inclusion-exclusion MFCC_initial_guess applies !
+    ! to the densities. Each sub-molecule contributes its own complete !
+    ! Etot = Eel + Ecore, so the caps' nuclear repulsion cancels with  !
+    ! the concaps' and nothing has to be unpicked.                     !
+    !                                                                  !
+    ! This exists to MEASURE what a properly capped fragmentation is   !
+    ! worth on a given system, as the ceiling for capped MMEMBED. QUICK!
+    ! otherwise uses MFCC only to build an initial guess, where the     !
+    ! energy is never formed. See                                      !
+    ! DnC_MM_Coulomb/AI_Checkpoint/06_CAPPING_OPTION.md.               !
+    !                                                                  !
+    ! mfcc_esign is set by the caller immediately before each          !
+    ! mfcc_run_submol call; mfcc_etot_valid goes false on any path that !
+    ! does not account for every sub-molecule, so a partial sum is      !
+    ! refused rather than reported.                                    !
+    !-----------------------------------------------------------------!
+    double precision :: mfcc_etot = 0.0d0
+    double precision :: mfcc_esign = 1.0d0
+    logical :: mfcc_etot_valid = .true.
+
     integer, allocatable :: mfccatom(:), mfccatomcap(:)
     ! Per fragment/cap formal charge. Set from the terminus composition in
     ! mfcc_start; zero for everything else.

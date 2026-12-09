@@ -26,6 +26,7 @@ subroutine electdiisdc(jscf,ierr)
      use quick_lri_module, only: computeLRI
      use quick_molden_module, only: quick_molden
      use quick_mpi_module, only: bMPI, master
+     use quick_mm_embed_module, only: ndcbas, dnc_report_cap_electrons
 #if defined(MPIV)
      use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
 #endif
@@ -65,6 +66,9 @@ subroutine electdiisdc(jscf,ierr)
      double precision :: BIJ,DENSEJI,errormax,OJK,temp
      double precision :: Sum2Mat,rms
      integer :: I,J,K,L,IERROR,nbasissave,itt,NtempN,itrc,jtrc
+     ! Per-fragment dimension actually diagonalised: nbasisdc(itt) normally,
+     ! ndcbas(itt) once DNCCAPOP lets the caps into the operator (step 4b).
+     integer :: nkcap
 
      double precision :: oldEnergy=0.0d0,E1e ! energy for last iteriation, and 1e-energy
      double precision :: PRMS,PCHANGE, tmp,Ttmp,trdens
@@ -669,10 +673,22 @@ endif
       do itt=1,np
          ifrag=itt
 #endif
+         ! DNCCAPOP (route (a) step 4b): diagonalise the fragment's FULL
+         ! capped index space. ODCSub carries the capped operator from
+         ! mm_embed_build_operators_frag and XDCSub the capped
+         ! orthogonalisation from divideX, so this is the one bound that
+         ! decides whether the cap functions are variational degrees of
+         ! freedom or dead rows. Without DNCCAPOP it is nbasisdc(itt), the
+         ! real block alone, and nothing changes.
+         if (quick_method%dnccapop) then
+            nkcap = ndcbas(itt)
+         else
+            nkcap = nbasisdc(itt)
+         endif
          ! pass value for convience reason
-         !nbasis=nbasisdc(itt)    ! basis set for fragment
+         !nbasis=nkcap    ! basis set for fragment
 
-         NtempN=nbasisdc(itt)
+         NtempN=nkcap
 
 #if (defined(CUDA) || defined(CUDA_MPIV)) && !defined(HIP)
 
@@ -745,8 +761,8 @@ endif
            call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
                  NNMax, VECtemp, NNMax, 0.0d0, dcco,NNMax)
 
-         do I=1,nbasisdc(itt)
-            do J=1,nbasisdc(itt)
+         do I=1,nkcap
+            do J=1,nkcap
                codcsub(I,J,ifrag)=dcco(I,J)
                codcsubtran(I,J,ifrag)=dcco(I,J)
             enddo
@@ -990,6 +1006,11 @@ endif
          diisdone=.true.
          quick_method%scf_conv=.true.
 
+         ! Route (a) step 4b: how many electrons the caps ended up holding.
+         ! Reported at convergence because that is the only point at which
+         ! the number means anything.
+         if (quick_method%dnccapop) call dnc_report_cap_electrons(iOutFile)
+
 !         if (quick_method%QCint) then
 !            do itt=1, np
 !               write(filename,'(a,I0,a)')'coeff',itt,'.txt'
@@ -1012,6 +1033,10 @@ endif
          write (ioutfile,'(" PERFORM FINAL NO INTERPOLATION ITERATION")')
          diisdone=.true.
          quick_method%scf_conv=.false.
+         ! Reported here too: if the capped SCF does not converge, the cap
+         ! population is the first thing to look at, so it must not be the
+         ! one number that a failure to converge hides.
+         if (quick_method%dnccapop) call dnc_report_cap_electrons(iOutFile)
       endif
 
       if((tmp .ne. quick_method%integralCutoff).and. .not.diisdone) then
@@ -1095,6 +1120,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
    use mpi
 #endif
+   use quick_mm_embed_module, only: ndcbas
    implicit none
    logical fermidone
    integer jscf
@@ -1110,6 +1136,10 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
                         temp1, temp2, tempk
    integer :: i, ii, iblockatom, imax, imin, itemp, itt, ittmax, ittmin, j, &
               jblockatom, jj, jtemp, jtt, jtt2, k, kstart1, kstart2, maxit, niter
+   ! Per-fragment dimension of the MO and density blocks: nbasisdc(itt)
+   ! normally, ndcbas(itt) once DNCCAPOP is on (route (a) step 4b). The GLOBAL
+   ! density gather further down deliberately does NOT use this.
+   integer :: nkcap
 
    ! Ef-independent weights of the factorized electron count, and the
    ! per-subsystem scratch used to build them. See the block below.
@@ -1169,7 +1199,15 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       ifrag=itt
 #endif
       imin = 1!nelecdcsub(itt)/2
-      imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
+      ! With the caps in the operator the fragment has more orbitals, and the
+      ! highest of them is a cap virtual. The Fermi level has to be bracketed
+      ! by the eigenvalues that actually exist, so this follows the capped
+      ! dimension too.
+      if (quick_method%dnccapop) then
+         imax = ndcbas(itt)
+      else
+         imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
+      endif
 !      if(mod(nelecdcsub(itt),2).eq.1)imax = nelecdcsub(itt)/2+2
       if (evaldcsub(imin,ifrag) .lt. emin) then
          emin = evaldcsub(imin,ifrag)
@@ -1275,7 +1313,16 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
 #else
    do itt=1,np
 #endif
-      nnmaxl = max(nnmaxl,nbasisdc(itt))
+      ! Has to follow the capped dimension, because that is what the bisection
+      ! below indexes gksub with. Sizing this from nbasisdc while the search
+      ! runs do K=1,ndcbas(itt) leaves the cap entries of gksub unwritten and
+      ! past the end of the allocation. inidivcon already raises the global
+      ! NNmax the same way (quick_mm_embed_module.f90:1467).
+      if (quick_method%dnccapop) then
+         nnmaxl = max(nnmaxl,ndcbas(itt))
+      else
+         nnmaxl = max(nnmaxl,nbasisdc(itt))
+      endif
    enddo
 
 #ifdef MPIV
@@ -1306,7 +1353,14 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    do itt=1,np
       ifrag=itt
 #endif
-      ntt = nbasisdc(itt)
+      ! Same capped dimension as the occupation loops that consume gksub. With
+      ! this left at nbasisdc(itt) the cap orbitals get no weight computed but
+      ! are still summed over during the search.
+      if (quick_method%dnccapop) then
+         ntt = ndcbas(itt)
+      else
+         ntt = nbasisdc(itt)
+      endif
 
       ! Build A. Deliberately the same loop nest, the same Kstart bookkeeping
       ! and the same dclogic mask as the density assembly further down, so the
@@ -1363,7 +1417,13 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
       do itt=1,np
          ifrag = itt
 #endif
-         do K=1,nbasisdc(itt)
+         if (quick_method%dnccapop) then
+            nkcap = ndcbas(itt)
+         else
+            nkcap = nbasisdc(itt)
+         endif
+
+         do K=1,nkcap
             deltae = evaldcsub(k,ifrag) - efermi(1)
             arg = betah*deltae
             ! Fermi Function part
@@ -1386,7 +1446,6 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          call MPI_ALLREDUCE(MPI_IN_PLACE, temp, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
       endif
 #endif
-
       diff = abs(temp - elecs)
 
       !------------------------------------------------
@@ -1436,8 +1495,22 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    do itt=1,np
       ifrag=itt
 #endif
-      do I=1,nbasisdc(itt)
-         do J=1,nbasisdc(itt)
+      ! nkcap has to be set here too, not just before the two loop nests that
+      ! follow. The merge kept upstream's assignment for those two and dropped
+      ! the one belonging to this nest, which left nkcap undefined on the first
+      ! fragment of the first cycle and stale afterwards. With it reading 0 the
+      ! zeroing never happens, and since the nest below ACCUMULATES into
+      ! Pdcsubtran the fragment density carries over from cycle to cycle --
+      ! Tr(P S) then drifts away from nelec and the Fermi search cannot
+      ! converge, which is the symptom this caused.
+      if (quick_method%dnccapop) then
+         nkcap = ndcbas(itt)
+      else
+         nkcap = nbasisdc(itt)
+      endif
+
+      do I=1,nkcap
+         do J=1,nkcap
             Pdcsubtran(I,J,ifrag)=0.0d0
          enddo
       enddo
@@ -1449,7 +1522,13 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    do itt=1,np
       ifrag=itt
 #endif
-      do K=1,nbasisdc(itt)
+      if (quick_method%dnccapop) then
+         nkcap = ndcbas(itt)
+      else
+         nkcap = nbasisdc(itt)
+      endif
+
+      do K=1,nkcap
          deltae = evaldcsub(K,ifrag) - efermi(1)
          arg = betah*deltae
          ! Fermi Function part
@@ -1462,13 +1541,13 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          endif
 
          if(dabs(fermitemp).ge.0.00000000001d0)then
-            do I=1,nbasisdc(itt)
+            do I=1,nkcap
                if (quick_method%UNRST) then
                   temp1=COdcsub(I,K,ifrag)*fermitemp
                else
                   temp1=COdcsub(I,K,ifrag)*fermitemp*2.0d0
                endif
-               do J=I,nbasisdc(itt)
+               do J=I,nkcap
                   temp2=COdcsubtran(J,K,ifrag)
                   DENSEJI=temp1*temp2
                   Pdcsubtran(J,I,ifrag)=Pdcsubtran(J,I,ifrag)+DENSEJI
@@ -1486,8 +1565,13 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    do itt=1,np
       ifrag=itt
 #endif
-      do I=1,nbasisdc(itt)
-         do J=I,nbasisdc(itt)
+      if (quick_method%dnccapop) then
+         nkcap = ndcbas(itt)
+      else
+         nkcap = nbasisdc(itt)
+      endif
+      do I=1,nkcap
+         do J=I,nkcap
             Pdcsub(I,J,ifrag)=Pdcsubtran(J,I,ifrag)
             Pdcsub(J,I,ifrag)=Pdcsub(I,J,ifrag)
          enddo

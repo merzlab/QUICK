@@ -231,7 +231,16 @@
      ! work becomes np * (pairs in one fragment)^2 instead of
      ! (pairs in the whole system)^2.
      if (mm_subsys_mode) then
-        call mm_embed_build_operators(mm_eel, ierr_mm)
+        ! DNCCAP route (a): build each fragment's operator in the fragment's
+        ! OWN basis rather than in the global matrix behind a screen. A cap
+        ! function has no global index, so a capped operator cannot be built
+        ! the global-index way at all. With the caps excluded from the basis
+        ! the two paths must agree bit for bit -- that is step 4a's gate.
+        if (quick_method%dnccap) then
+           call mm_embed_build_operators_frag(mm_eel, ierr_mm)
+        else
+           call mm_embed_build_operators(mm_eel, ierr_mm)
+        endif
         if (ierr_mm /= 0) then
            call PrtErr(iOutfile,'The MMEMBED per-fragment operator build failed.')
            call quick_exit(iOutfile,1)

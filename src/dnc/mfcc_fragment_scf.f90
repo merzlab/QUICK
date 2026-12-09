@@ -28,6 +28,7 @@ subroutine mfcc_fragment_scf(ierr)
    use quick_molspec_module, only: quick_molspec, quick_molspec_type, natom, xyz
    use quick_calculated_module, only: quick_qm_struct, dealloc
    use quick_mfcc_module, only: nmfcccap, &
+                                 mfcc_etot, mfcc_esign, mfcc_etot_valid, &
                                  npmfcc, nmfccextra, kxiaoconnect, mfcccord, mfccatom, &
                                  mfccatomcap, mfccatomcon, mfccatomcon2, mfccatomconi, mfccatomconj, &
                                  mfccatomxiaocon, mfccatomxiaocon2, mfccbases, mfccbasef, &
@@ -316,8 +317,12 @@ subroutine mfcc_fragment_scf(ierr)
    ! The peptide fragments are all different from one another, so they are always
    ! solved one by one. Only the standalone fragments repeat, and only they are
    ! eligible for the RPT shortcut below.
+   mfcc_etot = 0.0d0
+   mfcc_etot_valid = .true.
+
    do k = 1, npmfcc
       if (mod(k-1,nranks) .ne. myrank) cycle
+      mfcc_esign = 1.0d0
       call mfcc_run_submol(mfccatom(k),mfcccord(1,1,k),mfccatomxiao(1,k),mfcccharge(k), &
             mfccstart(k),mfccfinal(k),mfccbases(k),mfccbasef(k),nb_frag,ierr)
       if (ierr /= 0) goto 900
@@ -334,11 +339,17 @@ subroutine mfcc_fragment_scf(ierr)
 
    if (nmfccextra .gt. 0) then
       if (do_rpt) then
+         ! The repeat shortcut solves one representative and copies its density
+         ! to every repetition, so the sub-molecules it stands for never pass
+         ! through mfcc_run_submol. Refuse the energy rather than report a sum
+         ! that is missing them.
+         mfcc_etot_valid = .false.
          call mfcc_rpt_standalone(maxbas,myrank,nranks,real_master,ierr)
          if (ierr /= 0) goto 900
       else
          do k = npmfcc+1, npmfcc+nmfccextra
             if (mod(k-1,nranks) .ne. myrank) cycle
+            mfcc_esign = 1.0d0
             call mfcc_run_submol(mfccatom(k),mfcccord(1,1,k),mfccatomxiao(1,k),mfcccharge(k), &
                   mfccstart(k),mfccfinal(k),mfccbases(k),mfccbasef(k),nb_frag,ierr)
             if (ierr /= 0) goto 900
@@ -351,6 +362,7 @@ subroutine mfcc_fragment_scf(ierr)
 
    do k = 1, nmfcccap
       if (mod(k-1,nranks) .ne. myrank) cycle
+      mfcc_esign = -1.0d0
       call mfcc_run_submol(mfccatomcap(k),mfcccordcap(1,1,k),mfccatomxiaocap(1,k),mfccchargecap(k), &
             mfccstartcap(k),mfccfinalcap(k),mfccbasescap(k),mfccbasefcap(k),nb_frag,ierr)
       if (ierr /= 0) goto 900
@@ -372,6 +384,7 @@ subroutine mfcc_fragment_scf(ierr)
       if (mod(k-1,nranks) .ne. myrank) cycle
 
       ! the I fragment on its own
+      mfcc_esign = -1.0d0
       call mfcc_run_submol(mfccatomconi(k),mfcccordconi(1,1,k),mfccatomxiaoconi(1,k),0, &
             mfccstartconi(k),mfccfinalconi(k),mfccbasesconi(k),mfccbasefconi(k),nb_frag,ierr)
       if (ierr /= 0) goto 900
@@ -380,6 +393,7 @@ subroutine mfcc_fragment_scf(ierr)
             quick_qm_struct%dense(mfccbasesconi(k):mfccbasefconi(k),mfccbasesconi(k):mfccbasefconi(k))
 
       ! the J fragment on its own
+      mfcc_esign = -1.0d0
       call mfcc_run_submol(mfccatomconj(k),mfcccordconj(1,1,k),mfccatomxiaoconj(1,k),0, &
             mfccstartconj(k),mfccfinalconj(k),mfccbasesconj(k),mfccbasefconj(k),nb_frag,ierr)
       if (ierr /= 0) goto 900
@@ -406,6 +420,7 @@ subroutine mfcc_fragment_scf(ierr)
 
       ! Two readbasis passes on the same combined molecule, because it returns
       ! one atom-to-basis range per call and both parts' ranges are needed.
+      mfcc_esign = 1.0d0
       call mfcc_run_submol(nati+natj,concord,consym,0, &
             mfccstartcon(k),mfccfinalcon(k),icbi,icbf,nb_frag,ierr)
       if (ierr /= 0) goto 900
@@ -469,6 +484,45 @@ subroutine mfcc_fragment_scf(ierr)
       endif
    endif
 #endif
+
+#ifdef MPIV
+   ! The sub-molecules were dealt out across ranks, so each rank holds a partial
+   ! signed sum. Reduced here, inside the restored communicator, alongside the
+   ! density blocks above.
+   if (MPIsaved) then
+      call MPI_ALLREDUCE(MPI_IN_PLACE,mfcc_etot,1,mpi_double_precision,mpi_sum, &
+            quick_comm,quick_mpi_error)
+      call MPI_ALLREDUCE(MPI_IN_PLACE,mfcc_etot_valid,1,mpi_logical,mpi_land, &
+            quick_comm,quick_mpi_error)
+   endif
+#endif
+
+   ! ---------------------------------------------------------------
+   ! The MFCC energy. Reported, never used: QUICK takes MFCC as an initial
+   ! guess and the global SCF below produces the energy the job returns. This
+   ! number exists to be compared against that one, as a measurement of what a
+   ! properly capped fragmentation is worth on this system.
+   ! ---------------------------------------------------------------
+   if (real_master .and. ierr .eq. 0) then
+      write(ioutfile,'(a)')
+      if (mfcc_etot_valid) then
+         write(ioutfile,'(" ======= MFCC FRAGMENTATION ENERGY (measured only) =======")')
+         write(ioutfile,'("  fragments          = ",i0)') npmfcc+nmfccextra
+         write(ioutfile,'("  concaps            = ",i0)') nmfcccap
+         write(ioutfile,'("  connection blocks  = ",i0)') kxiaoconnect
+         write(ioutfile,'("  MFCC TOTAL ENERGY  = ",f20.9)') mfcc_etot
+         write(ioutfile,'("  sum E(fragment) - sum E(concap) + sum [E(IuJ)-E(I)-E(J)]")')
+         write(ioutfile,'("  Compare against this job''s own TOTAL ENERGY below: the")')
+         write(ioutfile,'("  difference is the error of a capped fragmentation at this")')
+         write(ioutfile,'("  fragment size, and so the ceiling for a capped MMEMBED.")')
+         write(ioutfile,'(" =========================================================")')
+      else
+         write(ioutfile,'(" MFCC fragmentation energy not available: the repeat (RPT)")')
+         write(ioutfile,'(" shortcut was used, so some sub-molecules were never solved")')
+         write(ioutfile,'(" individually. Re-run without RPT to measure it.")')
+      endif
+      write(ioutfile,'(a)')
+   endif
 
    ! ---------------------------------------------------------------
    ! Restore the global state.
@@ -729,6 +783,7 @@ subroutine mfcc_run_submol(nat,cord,sym,icharge,iatstart,iatfinal,ibasstart,ibas
 #endif
    use quick_molspec_module, only: quick_molspec, natom, xyz
    use quick_calculated_module, only: quick_qm_struct, alloc, init, dealloc
+   use quick_mfcc_module, only: mfcc_etot, mfcc_esign
    use quick_basis_module, only: quick_basis, nbasis, cutprim, Ycutoff, normalize_basis, &
                                   nshell, nprim, jshell, jbasis, maxcontract, ncontract, &
                                   itype, aexp, dcoeff, alloc, dealloc, dc_eri_onthefly, &
@@ -897,6 +952,11 @@ subroutine mfcc_run_submol(nat,cord,sym,icharge,iatstart,iatfinal,ibasstart,ibas
       ierr = 44
       return
    endif
+
+   ! Accumulate this sub-molecule into the MFCC energy with the sign its caller
+   ! set. Etot = Eel + Ecore is the complete molecular energy of the capped
+   ! sub-molecule, which is what the inclusion-exclusion expects.
+   mfcc_etot = mfcc_etot + mfcc_esign * quick_qm_struct%Etot
 
 end subroutine mfcc_run_submol
 

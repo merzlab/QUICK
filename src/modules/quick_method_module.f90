@@ -140,6 +140,49 @@ module quick_method_module
         ! MMEMBED switches it on because the method needs it; see
         ! AI_Checkpoint/04_OPEN_BUG.md.
         logical :: bondcomplete = .false.
+        ! MMANNIH diagnostic: delete the MM charge on atoms within this many
+        ! covalent shells of a fragment's QM region (the Z1/Z2/Z3 family).
+        ! 0 is off. A near-field monopole inside the charge-penetration region
+        ! over-polarises the orbital it sits next to; deleting it measures how
+        ! much of the residual MMSUBSYS error is electrostatic in origin, and
+        ! so whether MFCC-style capping is the repair worth funding.
+        ! See AI_Checkpoint/06_CAPPING_OPTION.md.
+        integer :: mmannih = 0
+        ! Redistribute the annihilated charge onto surviving MM neighbours
+        ! instead of simply deleting it, conserving the total MM charge: the
+        ! RC scheme rather than Z1/Z2/Z3. Measuring both separates "the
+        ! monopole was too close" from "the total field was wrong".
+        logical :: mmredist = .false.
+        ! MMCOMP: per-fragment electron-count compensation at the cut bonds.
+        ! Each fragment's environment model (intra-subsystem two-electron
+        ! term + outside point charges) misses the overlap density of every
+        ! bond its boundary cuts. Each SCF cycle the missing charge is
+        ! measured from the current density and placed as point charges at
+        ! the cut-bond midpoints, split by each bond's overlap population.
+        logical :: mmcomp = .false.
+        ! DNCCAP: place a hydrogen on every covalent bond that crosses a DnC
+        ! subsystem boundary. Route (a) of the MMEMBED accuracy plan. At this
+        ! step the caps are geometry only -- built, counted and reported, with
+        ! no basis functions and so no effect on any energy. Works with or
+        ! without MMEMBED, so the placement can be inspected against plain DnC.
+        logical :: dnccap = .false.
+        ! DNCCAPOP: let the cap functions into the fragment operator, overlap,
+        ! orthogonalisation and diagonalization -- route (a) step 4b. DNCCAP
+        ! alone stops at step 4a, where the caps exist as geometry and basis
+        ! and each fragment operator is built in the fragment's own basis, but
+        ! the cap block is dropped before the operator is stored. Keeping the
+        ! two keywords apart is what keeps step 4a's equivalence gate runnable:
+        ! with DNCCAP alone the per-fragment build must reproduce the
+        ! global-index MMSUBSYS build bit for bit, and that check is the only
+        ! proof the fragment-basis machinery is right. Requires DNCCAP.
+        logical :: dnccapop = .false.
+        ! DNCCAPZ: nuclear charge of a cap hydrogen. 1.0 is a real hydrogen.
+        ! 0.0 makes the caps ghost atoms -- their basis functions are present
+        ! but they carry no nucleus -- which separates "the cap basis extended
+        ! the fragment" from "the cap nucleus leaked into the energy". The cap
+        ! still contributes its basis functions and whatever electrons the
+        ! shared Fermi level puts in them either way.
+        double precision :: dnccapz = 1.0d0
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
@@ -329,6 +372,12 @@ module quick_method_module
             call MPI_BCAST(self%mmembed,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmscope,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmcutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmannih,1,mpi_integer,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmredist,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mmcomp,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%dnccap,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%dnccapop,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%dnccapz,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mmnotrunc,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%bondcomplete,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
@@ -517,6 +566,21 @@ module quick_method_module
                 else
                     write(io,'("      MM CHARGE CUTOFF = NONE (all atoms outside the QM region) ")')
                 endif
+                ! The annihilation diagnostic changes the embedding field, so
+                ! it is stated whenever it is active -- an output file must say
+                ! which field produced its number.
+                if (self%mmannih .gt. 0) then
+                    if (self%mmredist) then
+                        write(io,'("      BOUNDARY CHARGES = ANNIHILATED TO",i2," COVALENT SHELL(S), REDISTRIBUTED (RC) ")') self%mmannih
+                    else
+                        write(io,'("      BOUNDARY CHARGES = ANNIHILATED TO",i2," COVALENT SHELL(S), DELETED (Z",i1,") ")') &
+                              self%mmannih, self%mmannih
+                    endif
+                    write(io,'("      THIS IS A DIAGNOSTIC: see AI_Checkpoint/06_CAPPING_OPTION.md ")')
+                endif
+                if (self%mmcomp) then
+                    write(io,'("      CUT-BOND COMPENSATION = ON (MMCOMP): missing electrons placed at cut-bond midpoints, per cycle ")')
+                endif
                 write(io,'("      DELTA DENSITY ACCELERATION = DISABLED (required by MMEMBED) ")')
                 if (self%mmnotrunc) then
                     write(io,'("      2e TERM = UNRESTRICTED (MMNOTRUNC): per-fragment build, &
@@ -686,7 +750,7 @@ module quick_method_module
             use quick_exception_module, only: RaiseException
             use quick_mpi_module, only: master
             use quick_files_module, only : write_molden
-            use quick_input_parser_module, only: found_keyword
+            use quick_input_parser_module, only: found_keyword, index_keyword
 
             implicit none
 
@@ -759,6 +823,35 @@ module quick_method_module
             ! Distance cutoff on the MM charges, Angstrom.
             if (index(keywd,'MMCUTOFF') /= 0) then
                 call read(keywd,'MMCUTOFF', self%mmcutoff)
+            endif
+
+            ! MMANNIH diagnostic: mmannih=N deletes N covalent shells of MM
+            ! charge outward from the QM region, MMREDIST redistributes the
+            ! deleted charge instead of dropping it.
+            !
+            ! Guarded on index(), not found_keyword, for the same reason
+            ! MMCUTOFF is: found_keyword matches a bare token and never fires
+            ! on 'MMANNIH=1', while read_integer_keyword defaults to
+            ! required=.true. and aborts the run if asked for a keyword that
+            ! is not there. The guard and the read have to agree.
+            if (index(keywd,'MMANNIH') /= 0) then
+                call read(keywd,'MMANNIH', self%mmannih)
+            endif
+            if (found_keyword(keyWD,'MMREDIST')) self%mmredist=.true.
+            if (found_keyword(keyWD,'MMCOMP'))   self%mmcomp=.true.
+            if (found_keyword(keyWD,'DNCCAP'))   self%dnccap=.true.
+            ! DNCCAPOP implies DNCCAP: caps in the operator are meaningless
+            ! without caps, and found_keyword is a bounded token match, so
+            ! 'DNCCAPOP' does not fire the 'DNCCAP' test above.
+            ! Guarded on index(), not found_keyword: found_keyword matches a
+            ! bare token and never fires on 'DNCCAPZ=0.0', while the integer
+            ! and real readers abort if asked for a keyword that is absent.
+            if (index(keywd,'DNCCAPZ') /= 0) then
+                call read(keywd,'DNCCAPZ', self%dnccapz)
+            endif
+            if (found_keyword(keyWD,'DNCCAPOP')) then
+                self%dnccapop = .true.
+                self%dnccap   = .true.
             endif
 
             if (found_keyword(keyWD,'MMNOTRUNC')) self%mmnotrunc=.true.
@@ -1059,13 +1152,16 @@ module quick_method_module
             endif
 
             ! Custom buffer cutoff for DIVCON
-            if (index(keywd,'DNCRB') /= 0) then
+            ! Token-aware guard: a plain index() also fires inside DNCRB2.
+            if (index_keyword(keywd,'DNCRB') /= 0) then
                 call read(keywd,'DNCRB', self%DNCRB)
                 self%isDefaultDNCRB = .false.
             endif
 
-            ! Custom buffer cutoff for DIVCON
-            if (index(keywd,'DNCRB2') /= 0) then
+            ! Outer (secondary) buffer radius for DIVCON. Atoms between DNCRB
+            ! and DNCRB2 join each subsystem's SCF but not the density
+            ! assembly, the Fermi level or the energy.
+            if (index_keyword(keywd,'DNCRB2') /= 0) then
                 call read(keywd,'DNCRB2', self%DNCRB2)
                 self%isDefaultDNCRB2 = .false.
             endif
@@ -1259,6 +1355,12 @@ module quick_method_module
             self%mmembed = .false.     ! MM-embedded Coulomb DnC variant (MMEMBED)
             self%mmscope = 1           ! MMSUBSYS (option A) unless MMPAIR is given
             self%mmcutoff = 0.0d0      ! no distance cutoff on the MM charges
+            self%mmannih = 0           ! no charge annihilation at the cut
+            self%mmredist = .false.    ! delete rather than redistribute
+            self%mmcomp = .false.      ! no cut-bond electron-count compensation
+            self%dnccap = .false.      ! no subsystem cap hydrogens
+            self%dnccapop = .false.    ! caps stay out of the operator (step 4a)
+            self%dnccapz = 1.0d0       ! a cap hydrogen is a real hydrogen
             self%mmnotrunc = .false.   ! restrict the 2e term to each fragment
             self%bondcomplete = .false.! extend subsystems by one covalent shell
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
@@ -1420,6 +1522,57 @@ module quick_method_module
                 ! remains a sound partition option on its own -- plain DnC with
                 ! it stays within ~1e-5 of full QM -- so it is kept and left to
                 ! the user, not forced on this method.
+            endif
+
+            ! MMANNIH is a diagnostic on the MMSUBSYS embedding field. It needs
+            ! MMEMBED to mean anything, the covalent bond lists to work at all,
+            ! and it deliberately breaks the q=Z exactness gate, because zeroing
+            ! a boundary charge is exactly a departure from q=Z.
+            if (self%dnccap .and. .not.self%DivCon) then
+                call PrtWrn(io,"DNCCAP ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
+                self%dnccap = .false.
+            endif
+
+            ! DNCCAPOP puts the cap functions into the fragment operator and
+            ! diagonalization. Without DNCCAP there are no caps to put there.
+            if (self%dnccapop .and. .not.self%dnccap) then
+                call PrtWrn(io,"DNCCAPOP NEEDS DNCCAP TO HAVE ANY CAPS TO WORK WITH AND IS IGNORED WITHOUT IT")
+                self%dnccapop = .false.
+            endif
+
+            if (self%mmannih .gt. 0 .and. .not.self%mmembed) then
+                call PrtWrn(io,"MMANNIH ONLY APPLIES UNDER MMEMBED AND IS IGNORED WITHOUT IT")
+                self%mmannih = 0
+                self%mmredist = .false.
+            endif
+            if (self%mmannih .gt. 3) then
+                call PrtWrn(io,"MMANNIH ABOVE 3 COVALENT SHELLS IS NOT A RECOGNISED SCHEME, CLAMPED TO 3")
+                self%mmannih = 3
+            endif
+            if (self%mmannih .gt. 0 .and. self%mmnotrunc) then
+                call PrtWrn(io,"MMANNIH CHANGES THE CHARGES, SO THE MMNOTRUNC q=Z EXACTNESS GATE WILL NOT HOLD")
+            endif
+            if (self%mmredist .and. self%mmannih .le. 0) then
+                call PrtWrn(io,"MMREDIST HAS NOTHING TO REDISTRIBUTE WITHOUT MMANNIH AND IS IGNORED")
+                self%mmredist = .false.
+            endif
+
+            ! MMCOMP compensates the cut-bond density the fragment-local
+            ! two-electron term drops. Without MMEMBED nothing is dropped; under
+            ! MMNOTRUNC the two-electron term is not truncated, so compensating
+            ! would count that density twice; and the DNCCAP fragment-basis
+            ! operator build does not carry the compensation potential.
+            if (self%mmcomp .and. .not.self%mmembed) then
+                call PrtWrn(io,"MMCOMP ONLY APPLIES UNDER MMEMBED AND IS IGNORED WITHOUT IT")
+                self%mmcomp = .false.
+            endif
+            if (self%mmcomp .and. self%mmnotrunc) then
+                call PrtWrn(io,"MMCOMP WOULD DOUBLE COUNT THE CUT-BOND DENSITY UNDER MMNOTRUNC AND IS IGNORED")
+                self%mmcomp = .false.
+            endif
+            if (self%mmcomp .and. self%dnccap) then
+                call PrtWrn(io,"MMCOMP IS NOT IMPLEMENTED ON THE DNCCAP FRAGMENT-BASIS PATH AND IS IGNORED")
+                self%mmcomp = .false.
             endif
 
             ! MMPAIR and MMCUTOFF: both pair-boundary variants were implemented,
