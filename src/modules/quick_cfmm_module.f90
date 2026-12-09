@@ -149,7 +149,7 @@ module quick_cfmm_module
 
    ! setup diagnostics
    double precision, save :: s_check = 0.0d0, s_max = 0.0d0
-   integer, save :: nfar_pairs = 0, ngeo_pairs = 0
+   integer(int64), save :: nfar_pairs = 0, ngeo_pairs = 0
 
 contains
 
@@ -417,8 +417,8 @@ contains
          endif
       enddo
       near_ptr(natom+1) = n + 1
-      ngeo_pairs = natom*(natom-1) - ngeo
-      nfar_pairs = natom*natom - n
+      ngeo_pairs = int(natom,int64)*(natom-1) - ngeo
+      nfar_pairs = int(natom,int64)*natom - n
 
    contains
       subroutine add_near(bb)
@@ -575,7 +575,8 @@ contains
    end subroutine add_interaction
 
 
-   ! moments about c+d from moments q about c: q'_g = sum_b C(g,b) d^(g-b) q_b
+   ! moments about c-d from moments q about c: q'_g = sum_b C(g,b) d^(g-b) q_b
+   ! (the caller passes d = R_atom - C_box, giving moments about C_box)
    subroutine m2m(q, d, nc, qout)
       double precision, intent(in) :: q(:), d(3)
       integer, intent(in) :: nc
@@ -646,11 +647,11 @@ contains
       write(io,'(" CFMM SETUP: L = ",i0,", ws = ",f5.2,", eps = ",es8.1, &
            &", far atom pairs = ",i0," of ",i0," (",i0," geometrically far; exchange safety ",a,")", &
            &", max extent = ",f7.3," bohr")') &
-           cfmm_lmax, cfmm_ws, cfmm_eps, nfar_pairs, natom*(natom-1), ngeo_pairs, &
+           cfmm_lmax, cfmm_ws, cfmm_eps, nfar_pairs, int(natom,int64)*(natom-1), ngeo_pairs, &
            trim(merge('on ','off',cfmm_ksafe)), maxval(ext)
       write(io,'(" CFMM SETUP: near-list entries = ",i0," (mean ",f8.1," per atom); far sum by ",a, &
-           &"; octree nodes = ",i0,", box acceptance wsbox = ",f5.2)') size(near_list), &
-           dble(size(near_list))/dble(natom), trim(merge('tree  ','direct',cfmm_tree)), nnode, cfmm_wsbox
+           &"; octree nodes = ",i0,", box acceptance wsbox = ",f5.2)') near_ptr(natom+1)-1, &
+           dble(near_ptr(natom+1)-1)/dble(natom), trim(merge('tree  ','direct',cfmm_tree)), nnode, cfmm_wsbox
       write(io,'(" CFMM SETUP: order-0 moments vs overlap matrix: max |M0 - S| = ",es10.3, &
            &"  (max |S| = ",es10.3,")")') s_check, s_max
       write(io,'(" CFMM SETUP: AO-pair moments ",a," (",f0.1," MB; budget CFMM_MEM = ",i0," MB; ",a,")")') &

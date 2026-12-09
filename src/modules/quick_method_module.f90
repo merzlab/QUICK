@@ -482,6 +482,10 @@ module quick_method_module
             if (self%mfccchg) write(io,'(" PER-RESIDUE CHARGE OVERRIDES FROM <stem>.charges (MFCCCHG) ")')
             if (self%densdiis) write(io,'(" DIIS ON THE DENSITY RESIDUAL (DIVIDE AND CONQUER) ")')
             if (self%pairlist) write(io,'(" SHELL-PAIR LIST AND PATTERN SCREENING (DIVIDE AND CONQUER) ")')
+            if (self%cfmm .and. self%unrst) write(io,'(" CFMM: closed-shell HF only; not used for this", &
+                 &" open-shell job (the shell-pair list and pattern screening are) ")')
+            if (self%cfmm .and. (self%opt .or. self%grad .or. self%freq)) write(io,'(" CFMM: serves", &
+                 &" single-point energies; not used with gradients, optimizations or frequencies ")')
             if (self%cfmm) then
                if (self%cfmm_l >= 0) then
                   write(io,'(" CFMM FAR-FIELD COULOMB (DIVIDE AND CONQUER), ORDER L = ",i0)') self%cfmm_l

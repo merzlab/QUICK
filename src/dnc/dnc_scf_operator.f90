@@ -431,13 +431,23 @@
   subroutine dnc_cfmm_begin()
      use quick_cfmm_module, only: cfmm_setup, cfmm_report_setup, cfmm_filter, cfmm_nquart, cfmm_ready
      integer :: stat, ierr
-     logical, save :: reported = .false.
+     logical, save :: reported = .false., noted_off = .false.
 
      ! on with the input keyword CFMM (read once, broadcast to every MPI
      ! rank) or, for compatibility, the environment variable QUICK_CFMM
      call get_environment_variable('QUICK_CFMM', status=stat)
      cfmm_prod = quick_method%cfmm .or. (stat == 0 .or. stat == -1)
      if (.not. cfmm_prod) return
+     ! CFMM serves closed-shell DnC HF single-point energies, built on the
+     ! shell-pair list. Without the list (e.g. geometry optimizations), or
+     ! with gradients/frequencies (computed from exact integrals), it is off.
+     if (quick_spl%npair == 0 .or. quick_method%grad .or. quick_method%opt .or. quick_method%freq) then
+        if (master .and. .not. noted_off) write(iOutFile,'(" CFMM: not used in this job (it serves", &
+             &" divide and conquer HF single-point energies); exact integrals throughout")')
+        noted_off = .true.
+        cfmm_prod = .false.
+        return
+     endif
      ierr = 0
      call cfmm_setup(ierr)
      if (ierr /= 0) then

@@ -960,8 +960,8 @@ subroutine build_shell_pair_list(ierr)
 
   if (master) then
   write(iOutFile,'(" SHELL PAIR LIST: ",i0," of ",i0," pairs kept (",f6.2," %), Q > ",es9.2, &
-       &", Qmax = ",es9.2)') quick_spl%npair, nshell*(nshell+1)/2, &
-       100.0d0*dble(quick_spl%npair)/dble(nshell*(nshell+1)/2), quick_spl%tau, quick_spl%qmax
+       &", Qmax = ",es9.2)') quick_spl%npair, int(nshell,int64)*(nshell+1)/2, &
+       100.0d0*dble(quick_spl%npair)/(0.5d0*dble(nshell)*dble(nshell+1)), quick_spl%tau, quick_spl%qmax
   write(iOutFile,'(" SHELL PAIR LIST: ",f0.1," MB of pair data, ",i0," primitive pairs, ",i0, &
        &" Xcoeff values (the dense tables hold ",f0.1," MB)")') &
        8.0d0*(6*quick_spl%nprim + quick_spl%nx + 3*np)/1.0d6, quick_spl%nprim, quick_spl%nx, &
