@@ -466,10 +466,12 @@
   subroutine dnc_cfmm_end()
      use quick_cfmm_module, only: cfmm_jfar, cfmm_filter, cfmm_nquart, cfmm_lmax, cfmm_pout, &
           cfmm_nint_node, cfmm_nint_atom
-     double precision :: t0, t1, pmax
+     double precision :: t0, t1
+     integer, save :: ncall = 0
+     integer :: stat
 
      integer(kind=8) :: nq, nqsum
-     character(len=24) :: cnq
+     character(len=24) :: cnq, cpout
 #ifdef MPIV
      integer :: ierr
 #endif
@@ -482,21 +484,30 @@
      ! each rank computed its share of the exact quartets
      if (bMPI) call MPI_REDUCE(nq, nqsum, 1, MPI_INTEGER8, MPI_SUM, 0, quick_comm, ierr)
 #endif
-     ! The rank results are summed into the master's Fock matrix, so the
-     ! far field (from the full density, held by every rank) is added once.
-     if (.not. master) return
+     ! Every rank adds the far field of its own atoms' pairs to its part of
+     ! the Fock matrix; the parts are summed with the Fock matrix afterwards.
      call cpu_time(t0)
      ! added straight into the Fock matrix (no nbasis x nbasis temporary)
      call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, quick_qm_struct%o, add=.true.)
      call cpu_time(t1)
-     pmax = cfmm_pout(quick_qm_struct%dense)
+     if (.not. master) return
+     ! |P| outside the density pattern (exactly 0 by construction): a dense
+     ! nbasis^2 scan, so done in the first cycle only, or every cycle with
+     ! QUICK_CFMM_PCHECK=1
+     ncall = ncall + 1
+     call get_environment_variable('QUICK_CFMM_PCHECK', status=stat)
+     if (ncall == 1 .or. stat == 0 .or. stat == -1) then
+        write(cpout,'(es10.3)') cfmm_pout(quick_qm_struct%dense)
+     else
+        cpout = '(not checked)'
+     endif
      write(cnq,'(i0)') nqsum
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
      if (quick_method%bGPU) cnq = 'on the GPU'
 #endif
      write(iOutFile,'(" CFMM: exact quartets ",a,", far-field J cpu s ",f8.3, &
-          &" (",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",es10.3)') &
-          trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, pmax
+          &" (",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",a)') &
+          trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, trim(adjustl(cpout))
   end subroutine dnc_cfmm_end
 
 

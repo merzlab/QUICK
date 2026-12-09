@@ -143,6 +143,19 @@ module quick_cfmm_module
 
    ! AO-pair moments, (ncomp, naop); block of pair p starts at aoff(p)+1
    integer(int64), allocatable, save :: aoff(:)
+   ! Far-field interaction lists, built once (the geometry is fixed): for
+   ! atom A, int_ent(int_ptr(A):int_ptr(A+1)-1) in tree-walk order; an
+   ! entry n > 0 is octree node n (box multipoles), -B is atom B.
+   ! has_far(A): A has at least one far partner (else its pairs do not
+   ! enter the far field at all).
+   integer, allocatable, save :: int_ptr(:), int_ent(:)
+   logical, allocatable, save :: has_far(:)
+   ! MPI: atom A belongs to rank mod(A-1, cf_nrank); each rank computes the
+   ! far field of its own atoms' pairs. loff(p): offset of pair p's moments
+   ! in this rank's mom (-1: not this rank's, or no far partner).
+   integer, save :: cf_nrank = 1, cf_rank = 0
+   integer(int64), allocatable, save :: loff(:)
+   integer, save :: nfar_atoms = 0
    integer, allocatable, save :: afirst(:), bfirst(:), na(:), nb(:)
    double precision, allocatable, save :: mom(:,:)
    double precision, allocatable, save :: ext(:)            ! (natom)
@@ -164,6 +177,9 @@ contains
       use quick_calculated_module, only: quick_qm_struct
       use quick_mpi_module, only: master
       use quick_method_module, only: quick_method
+#ifdef MPIV
+      use quick_mpi_module, only: bMPI, quick_comm_rank, quick_comm_size
+#endif
       integer, intent(inout) :: ierr
 
       integer :: p, ii, jj, mu, nu, iao, a, b, c, k, ax, ay
@@ -230,26 +246,9 @@ contains
          naop = naop + na(p)*nb(p)
       enddo
 
-      ! moments about the home atom, and the extents. The moments are only
-      ! needed for the extents here and are recomputed in cfmm_jfar; with
-      ! QUICK_CFMM_STORE=1 the master (which alone computes the far field)
-      ! keeps them instead.
-      ! store the moments if they fit in the budget (or as forced)
-      mom_mb = 8.0d0*dble(ncomp)*dble(naop)/1.0d6
-      mom_budget_mb = 2000.0d0
-      if (quick_method%cfmm_mem >= 0) mom_budget_mb = dble(quick_method%cfmm_mem)
-      if (store_i == 1) then
-         cfmm_store = .true.
-         store_why = 'QUICK_CFMM_STORE=1'
-      else if (store_i == 0) then
-         cfmm_store = .false.
-         store_why = 'QUICK_CFMM_STORE=0'
-      else
-         cfmm_store = (mom_mb <= mom_budget_mb)
-         store_why = 'budget'
-      endif
+      ! extents (and the overlap check) from the moments about the home atom;
+      ! the moments themselves are stored, if at all, after the lists below
       allocate(ext(natom), mtmp(ncomp))
-      if (master .and. cfmm_store) allocate(mom(ncomp, naop))
       ext = 0.0d0
       s_check = 0.0d0
       s_max = 0.0d0
@@ -259,16 +258,13 @@ contains
             nu = bfirst(p) + b - 1
             do iao = 1, na(p)
                mu = afirst(p) + iao - 1
-               o = aoff(p) + (b-1)*na(p) + iao
                call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r)
-               if (allocated(mom)) mom(:,o) = mtmp
                ext(a) = max(ext(a), r)
                s_check = max(s_check, abs(mtmp(1) - quick_qm_struct%s(max(mu,nu),min(mu,nu))))
                s_max = max(s_max, abs(quick_qm_struct%s(max(mu,nu),min(mu,nu))))
             enddo
          enddo
       enddo
-      deallocate(mtmp)
 
       allocate(binom(0:cfmm_lmax,0:cfmm_lmax))
       binom = 0.0d0
@@ -284,6 +280,58 @@ contains
       allocate(cfmm_mark(natom))
       cfmm_mark = .false.
       cfmm_marked = 0
+      call build_interaction_lists()
+
+      ! which pairs this rank needs: home atom its own and with far partners
+#ifdef MPIV
+      if (bMPI) then
+         cf_nrank = quick_comm_size
+         cf_rank = quick_comm_rank
+      endif
+#endif
+      allocate(loff(quick_spl%npair))
+      naop = 0
+      do p = 1, quick_spl%npair
+         a = cfmm_home(p)
+         if (mod(a-1, cf_nrank) == cf_rank .and. has_far(a)) then
+            loff(p) = naop
+            naop = naop + na(p)*nb(p)
+         else
+            loff(p) = -1
+         endif
+      enddo
+
+      ! store those moments if they fit in the budget (or as forced)
+      mom_mb = 8.0d0*dble(ncomp)*dble(naop)/1.0d6
+      mom_budget_mb = 2000.0d0
+      if (quick_method%cfmm_mem >= 0) mom_budget_mb = dble(quick_method%cfmm_mem)
+      if (store_i == 1) then
+         cfmm_store = .true.
+         store_why = 'QUICK_CFMM_STORE=1'
+      else if (store_i == 0) then
+         cfmm_store = .false.
+         store_why = 'QUICK_CFMM_STORE=0'
+      else
+         cfmm_store = (mom_mb <= mom_budget_mb)
+         store_why = 'budget'
+      endif
+      if (cfmm_store .and. naop > 0) then
+         allocate(mom(ncomp, naop))
+         do p = 1, quick_spl%npair
+            if (loff(p) < 0) cycle
+            a = cfmm_home(p)
+            do b = 1, nb(p)
+               nu = bfirst(p) + b - 1
+               do iao = 1, na(p)
+                  mu = afirst(p) + iao - 1
+                  o = loff(p) + (b-1)*na(p) + iao
+                  call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r)
+                  mom(:,o) = mtmp
+               enddo
+            enddo
+         enddo
+      endif
+      deallocate(mtmp)
 
       cfmm_ready = .true.
    end subroutine cfmm_setup
@@ -552,6 +600,107 @@ contains
    end subroutine build_tree
 
 
+   !------------------------------------------------------------------
+   ! Far-field interaction lists, once per run: the same walk as the
+   ! far-field sum used to do every cycle (tree: boxes taken as a whole
+   ! when clearly far and free of near atoms, else opened; direct: every
+   ! atom that is not near), recorded in walk order so that the sum is
+   ! unchanged to the last bit.
+   !------------------------------------------------------------------
+   subroutine build_interaction_lists()
+      use quick_molspec_module, only: natom, xyz
+      logical, allocatable :: hasnear(:)
+      integer, allocatable :: stk(:)
+      integer :: a, b, k, n, top, cnt
+
+      allocate(int_ptr(natom+1), has_far(natom))
+      allocate(int_ent(max(16*natom, 1024)))
+      cnt = 0
+      cfmm_nint_node = 0
+      cfmm_nint_atom = 0
+      if (cfmm_tree) then
+         allocate(hasnear(nnode), stk(nnode))
+         hasnear = .false.
+         do a = 1, natom
+            int_ptr(a) = cnt + 1
+            call cfmm_mark_atom(a)
+            do k = near_ptr(a), near_ptr(a+1)-1
+               n = atom_leaf(near_list(k))
+               do while (n > 0)
+                  if (hasnear(n)) exit
+                  hasnear(n) = .true.
+                  n = nparent(n)
+               enddo
+            enddo
+            top = 1
+            stk(1) = 1
+            do while (top > 0)
+               n = stk(top)
+               top = top - 1
+               if (.not. hasnear(n) .and. &
+                   sqrt(sum((xyz(:,a) - ncent(:,n))**2)) > cfmm_wsbox*(ext(a) + nreff(n))) then
+                  call push(n)
+                  cfmm_nint_node = cfmm_nint_node + 1
+               else if (all(nchild(:,n) == 0)) then
+                  do k = nfirst(n), nlast(n)
+                     b = tperm(k)
+                     if (cfmm_mark(b)) cycle
+                     call push(-b)
+                     cfmm_nint_atom = cfmm_nint_atom + 1
+                  enddo
+               else
+                  do k = 1, 8
+                     if (nchild(k,n) > 0) then
+                        top = top + 1
+                        stk(top) = nchild(k,n)
+                     endif
+                  enddo
+               endif
+            enddo
+            do k = near_ptr(a), near_ptr(a+1)-1
+               n = atom_leaf(near_list(k))
+               do while (n > 0)
+                  if (.not. hasnear(n)) exit
+                  hasnear(n) = .false.
+                  n = nparent(n)
+               enddo
+            enddo
+         enddo
+         deallocate(hasnear, stk)
+      else
+         do a = 1, natom
+            int_ptr(a) = cnt + 1
+            call cfmm_mark_atom(a)
+            do b = 1, natom
+               if (cfmm_mark(b)) cycle
+               call push(-b)
+               cfmm_nint_atom = cfmm_nint_atom + 1
+            enddo
+         enddo
+      endif
+      call cfmm_mark_clear()
+      int_ptr(natom+1) = cnt + 1
+      do a = 1, natom
+         has_far(a) = int_ptr(a+1) > int_ptr(a)
+      enddo
+      nfar_atoms = count(has_far)
+
+   contains
+
+      subroutine push(e)
+         integer, intent(in) :: e
+         integer, allocatable :: grow(:)
+         if (cnt == size(int_ent)) then
+            allocate(grow(2*size(int_ent)))
+            grow(1:cnt) = int_ent(1:cnt)
+            call move_alloc(grow, int_ent)
+         endif
+         cnt = cnt + 1
+         int_ent(cnt) = e
+      end subroutine push
+   end subroutine build_interaction_lists
+
+
    ! v(1:nc) += sum_b q(b) (-1)^|b| / b! T_(a+b)(r), |a|+|b| <= lt
    subroutine add_interaction(r, q, lt, nc, v)
       double precision, intent(in) :: r(3), q(:)
@@ -654,8 +803,10 @@ contains
            dble(near_ptr(natom+1)-1)/dble(natom), trim(merge('tree  ','direct',cfmm_tree)), nnode, cfmm_wsbox
       write(io,'(" CFMM SETUP: order-0 moments vs overlap matrix: max |M0 - S| = ",es10.3, &
            &"  (max |S| = ",es10.3,")")') s_check, s_max
-      write(io,'(" CFMM SETUP: AO-pair moments ",a," (",f0.1," MB; budget CFMM_MEM = ",i0," MB; ",a,")")') &
-           trim(merge('stored    ','recomputed',cfmm_store)), mom_mb, nint(mom_budget_mb), trim(store_why)
+      write(io,'(" CFMM SETUP: AO-pair moments ",a," (",f0.1," MB per process; budget CFMM_MEM = ",i0, &
+           &" MB; ",a,"); atoms with far partners ",i0," of ",i0,"; ",i0," MPI process(es)")') &
+           trim(merge('stored    ','recomputed',cfmm_store)), mom_mb, nint(mom_budget_mb), trim(store_why), &
+           nfar_atoms, natom, cf_nrank
    end subroutine cfmm_report_setup
 
 
@@ -671,15 +822,17 @@ contains
    subroutine cfmm_jfar(dense, lt, jfar, add)
       use quick_shellpair_module, only: quick_spl
       use quick_molspec_module, only: natom, xyz
+#ifdef MPIV
+      use quick_mpi_module, only: quick_comm
+      use mpi
+#endif
       double precision, intent(in) :: dense(:,:)
       integer, intent(in) :: lt
       double precision, intent(inout) :: jfar(:,:)
       logical, intent(in), optional :: add
 
-      double precision, allocatable :: q(:,:), v(:,:), qn(:,:), mpq(:)
-      logical, allocatable :: hasnear(:)
-      integer, allocatable :: stk(:)
-      integer :: p, a, b, ia, ib, mu, nu, nc, n, k, top
+      double precision, allocatable :: q(:,:), v(:,:), qn(:,:), mpq(:), qsum(:,:)
+      integer :: p, a, b, ia, ib, mu, nu, nc, n, k, ierr
       integer(int64) :: o
       double precision :: f, val, rdum
       logical :: addmode, stored
@@ -689,8 +842,11 @@ contains
       nc = (lt+1)*(lt+2)*(lt+3)/6
       allocate(q(nc,natom), v(nc,natom), mpq(ncomp))
 
+      ! atom multipoles Q from this rank's pairs (home atom its own, with far
+      ! partners); the ranks' parts are summed, every rank needs all of Q
       q = 0.0d0
       do p = 1, quick_spl%npair
+         if (loff(p) < 0) cycle
          b = cfmm_home(p)
          f = 2.0d0
          if (quick_spl%ish(p) == quick_spl%jsh(p)) f = 1.0d0
@@ -699,7 +855,7 @@ contains
             do ia = 1, na(p)
                mu = afirst(p) + ia - 1
                if (stored) then
-                  o = aoff(p) + (ib-1)*na(p) + ia
+                  o = loff(p) + (ib-1)*na(p) + ia
                   q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mom(1:nc,o)
                else
                   call ao_pair_moments(mu, nu, xyz(:,b), mpq, rdum)
@@ -708,92 +864,56 @@ contains
             enddo
          enddo
       enddo
+#ifdef MPIV
+      if (cf_nrank > 1) then
+         allocate(qsum(nc,natom))
+         call MPI_ALLREDUCE(q, qsum, nc*natom, MPI_DOUBLE_PRECISION, MPI_SUM, quick_comm, ierr)
+         q = qsum
+         deallocate(qsum)
+      endif
+#endif
 
+      ! box multipoles (tree), then the potential at this rank's atoms from
+      ! the interaction lists built at setup
       v = 0.0d0
-      cfmm_nint_node = 0
-      cfmm_nint_atom = 0
       if (cfmm_tree) then
-         ! node multipoles: every atom's moments translated to each ancestor
-         allocate(qn(nc,nnode), hasnear(nnode), stk(nnode))
+         allocate(qn(nc,nnode))
          qn = 0.0d0
          do b = 1, natom
+            if (.not. has_far(b)) cycle
             n = atom_leaf(b)
             do while (n > 0)
                call m2m(q(:,b), xyz(:,b) - ncent(:,n), nc, qn(:,n))
                n = nparent(n)
             enddo
          enddo
-         hasnear = .false.
-         do a = 1, natom
-            call cfmm_mark_atom(a)
-            do k = near_ptr(a), near_ptr(a+1)-1
-               n = atom_leaf(near_list(k))
-               do while (n > 0)
-                  if (hasnear(n)) exit
-                  hasnear(n) = .true.
-                  n = nparent(n)
-               enddo
-            enddo
-            top = 1
-            stk(1) = 1
-            do while (top > 0)
-               n = stk(top)
-               top = top - 1
-               if (.not. hasnear(n) .and. &
-                   sqrt(sum((xyz(:,a) - ncent(:,n))**2)) > cfmm_wsbox*(ext(a) + nreff(n))) then
-                  call add_interaction(xyz(:,a) - ncent(:,n), qn(:,n), lt, nc, v(:,a))
-                  cfmm_nint_node = cfmm_nint_node + 1
-               else if (all(nchild(:,n) == 0)) then
-                  do k = nfirst(n), nlast(n)
-                     b = tperm(k)
-                     if (cfmm_mark(b)) cycle
-                     call add_interaction(xyz(:,a) - xyz(:,b), q(:,b), lt, nc, v(:,a))
-                     cfmm_nint_atom = cfmm_nint_atom + 1
-                  enddo
-               else
-                  do k = 1, 8
-                     if (nchild(k,n) > 0) then
-                        top = top + 1
-                        stk(top) = nchild(k,n)
-                     endif
-                  enddo
-               endif
-            enddo
-            ! clear the flags set for this atom
-            do k = near_ptr(a), near_ptr(a+1)-1
-               n = atom_leaf(near_list(k))
-               do while (n > 0)
-                  if (.not. hasnear(n)) exit
-                  hasnear(n) = .false.
-                  n = nparent(n)
-               enddo
-            enddo
-         enddo
-         call cfmm_mark_clear()
-         deallocate(qn, hasnear, stk)
-      else
-         do a = 1, natom
-            call cfmm_mark_atom(a)
-            do b = 1, natom
-               if (cfmm_mark(b)) cycle
-               call add_interaction(xyz(:,a) - xyz(:,b), q(:,b), lt, nc, v(:,a))
-               cfmm_nint_atom = cfmm_nint_atom + 1
-            enddo
-         enddo
-         call cfmm_mark_clear()
       endif
+      do a = 1, natom
+         if (mod(a-1, cf_nrank) /= cf_rank) cycle
+         do k = int_ptr(a), int_ptr(a+1)-1
+            n = int_ent(k)
+            if (n > 0) then
+               call add_interaction(xyz(:,a) - ncent(:,n), qn(:,n), lt, nc, v(:,a))
+            else
+               call add_interaction(xyz(:,a) - xyz(:,-n), q(:,-n), lt, nc, v(:,a))
+            endif
+         enddo
+      enddo
+      if (allocated(qn)) deallocate(qn)
 
+      ! J(far) for this rank's pairs (summed over ranks with the Fock matrix)
       addmode = .false.
       if (present(add)) addmode = add
       if (.not. addmode) jfar = 0.0d0
       do p = 1, quick_spl%npair
+         if (loff(p) < 0) cycle
          a = cfmm_home(p)
          do ib = 1, nb(p)
             nu = bfirst(p) + ib - 1
             do ia = 1, na(p)
                mu = afirst(p) + ia - 1
                if (stored) then
-                  o = aoff(p) + (ib-1)*na(p) + ia
+                  o = loff(p) + (ib-1)*na(p) + ia
                   val = sum(mom(1:nc,o) * v(1:nc,a) * cfac(1:nc))
                else
                   call ao_pair_moments(mu, nu, xyz(:,a), mpq, rdum)
