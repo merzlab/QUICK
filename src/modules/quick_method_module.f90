@@ -122,6 +122,7 @@ module quick_method_module
         logical :: cfmm = .false.      ! DnC HF: CFMM far-field Coulomb (CFMM); implies PAIRLIST
         integer :: cfmm_l = -1         ! its multipole order (CFMM_L=n); -1: default
         integer :: cfmm_mem = -1       ! MB allowed for stored moments (CFMM_MEM=n); -1: default
+        integer :: cfmm_sph = -1       ! stored moments in spherical form (CFMM_SPH=0/1); -1: default (1)
 
         ! this part is about ECP
         logical :: ecp                 ! ECP
@@ -310,6 +311,7 @@ module quick_method_module
             call MPI_BCAST(self%cfmm,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%cfmm_l,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%cfmm_mem,1,mpi_integer,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%cfmm_sph,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%ifragbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%iSG,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%iscf,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -702,6 +704,13 @@ module quick_method_module
                call read(keyWD,'CFMM_MEM', self%cfmm_mem)
                if (self%cfmm_mem < 0) then
                   call PrtErr(OUTFILEHANDLE, "CFMM_MEM (MB) must not be negative.")
+                  call quick_exit(OUTFILEHANDLE,1)
+               endif
+            endif
+            if (found_keyword(keyWD,'CFMM_SPH')) then
+               call read(keyWD,'CFMM_SPH', self%cfmm_sph)
+               if (self%cfmm_sph /= 0 .and. self%cfmm_sph /= 1) then
+                  call PrtErr(OUTFILEHANDLE, "CFMM_SPH must be 0 or 1.")
                   call quick_exit(OUTFILEHANDLE,1)
                endif
             endif
@@ -1193,6 +1202,7 @@ module quick_method_module
             self%cfmm = .false.        ! CFMM far-field Coulomb for DnC HF (CFMM)
             self%cfmm_l = -1           ! CFMM multipole order (CFMM_L=n), -1: default
             self%cfmm_mem = -1         ! CFMM moment memory budget in MB (CFMM_MEM=n), -1: default
+            self%cfmm_sph = -1         ! CFMM stored moments in spherical form (CFMM_SPH=0/1), -1: default
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
 
             self%iscf = 200

@@ -57,6 +57,9 @@
 ! the master rank only. The AO-pair moments are stored when they fit   !
 ! in CFMM_MEM (MB, default 2000), else recomputed when needed, so that !
 ! only per-atom multipoles are held (QUICK_CFMM_STORE=1/0 forces it).  !
+! Stored moments are kept in spherical form, (L+1)^2 components instead !
+! of (L+1)(L+2)(L+3)/6 (121 vs 286 at L = 10), with the same far field  !
+! to rounding; CFMM_SPH=0 (or QUICK_CFMM_SPH=0) keeps them Cartesian.  !
 ! For the GPU the near lists are uploaded as an atom-pair bit mask     !
 ! (natom^2/8 bytes).                                                   !
 !                                                                     !
@@ -75,7 +78,7 @@ module quick_cfmm_module
    public :: cfmm_filter, cfmm_home, cfmm_nquart
    public :: cfmm_mark, cfmm_mark_atom, cfmm_mark_clear, cfmm_tree, cfmm_nint_node, cfmm_nint_atom
    public :: near_ptr, near_list, cfmm_hp_ptr, cfmm_hp_list
-   public :: cfmm_ready, cfmm_lmax, cfmm_ws, cfmm_eps
+   public :: cfmm_ready, cfmm_lmax, cfmm_ws, cfmm_eps, cfmm_sph
    public :: cfmm_setup, cfmm_jfar, cfmm_report_setup, cfmm_pout, cfmm_ksafe, cfmm_near_mask
 
    ! While cfmm_filter is set the pair-list ERI driver skips far quartets.
@@ -158,6 +161,25 @@ module quick_cfmm_module
    integer, save :: nfar_atoms = 0
    integer, allocatable, save :: afirst(:), bfirst(:), na(:), nb(:)
    double precision, allocatable, save :: mom(:,:)
+   ! Spherical form of the stored moments (CFMM_SPH): per order l only the
+   ! 2l+1 harmonic components, (L+1)^2 in all instead of (L+1)(L+2)(L+3)/6
+   ! (121 instead of 286 at L = 10). The kernel 1/r is harmonic, so every
+   ! quantity the moments are contracted with -- the Taylor coefficients
+   ! of the far-field potential at an atom, and the derivatives of 1/R
+   ! seen from a source -- is a harmonic polynomial in each order; the
+   ! parts of a Cartesian moment outside the harmonic subspace contribute
+   ! exactly zero. With the rows of sh (order l block: rows l^2+1 ..
+   ! (l+1)^2, columns of that order) an orthonormal basis of the harmonic
+   ! polynomials of degree l in the monomial coefficients:
+   !   moments    m_sph = sh m          (stored, 2l+1 per order)
+   !   sources    Q     = sh^T Q_sph    (same contraction with any 1/R term)
+   !   targets    J     = m_sph . (sh (V/a!))
+   ! so the far field equals the Cartesian one up to rounding. The basis
+   ! spans the same space as the real solid harmonics (a change of basis
+   ! within each order). The recomputed path stays Cartesian.
+   logical, save :: cfmm_sph = .true.
+   integer, save :: nsph = 0
+   double precision, allocatable, save :: sh(:,:)          ! (nsph, ncomp), block diagonal by order
    double precision, allocatable, save :: ext(:)            ! (natom)
 
    ! setup diagnostics
@@ -186,7 +208,7 @@ contains
       integer(int64) :: naop, o
       double precision :: r
       double precision, allocatable :: mtmp(:)
-      integer :: ksafe_i, tree_i, store_i
+      integer :: ksafe_i, tree_i, store_i, sph_i, nc_p
 
       if (cfmm_ready) return
       call env_int('QUICK_CFMM_L', cfmm_lmax)
@@ -202,6 +224,11 @@ contains
       call env_int('QUICK_CFMM_TREE', tree_i)
       cfmm_tree = (tree_i /= 0)
       store_i = -1
+      sph_i = 1
+      call env_int('QUICK_CFMM_SPH', sph_i)
+      ! the input keyword CFMM_SPH=n takes precedence over the environment
+      if (quick_method%cfmm_sph >= 0) sph_i = quick_method%cfmm_sph
+      cfmm_sph = (sph_i /= 0)
       call env_int('QUICK_CFMM_STORE', store_i)
       if (cfmm_lmax < 0 .or. cfmm_lmax > 20) then
          ierr = 1
@@ -302,7 +329,11 @@ contains
       enddo
 
       ! store those moments if they fit in the budget (or as forced)
-      mom_mb = 8.0d0*dble(ncomp)*dble(naop)/1.0d6
+      nsph = (cfmm_lmax+1)**2
+      if (cfmm_sph) call build_sph_basis(ierr)
+      if (ierr /= 0) return
+      nc_p = merge(nsph, ncomp, cfmm_sph)
+      mom_mb = 8.0d0*dble(nc_p)*dble(naop)/1.0d6
       mom_budget_mb = 2000.0d0
       if (quick_method%cfmm_mem >= 0) mom_budget_mb = dble(quick_method%cfmm_mem)
       if (store_i == 1) then
@@ -316,11 +347,27 @@ contains
          store_why = 'budget'
       endif
       if (cfmm_store .and. naop > 0) then
-         allocate(mom(ncomp, naop))
-         do p = 1, quick_spl%npair
-            if (loff(p) < 0) cycle
-            call shell_pair_moments(p, xyz(:,cfmm_home(p)), mom(:, loff(p)+1 : loff(p)+na(p)*nb(p)))
-         enddo
+         allocate(mom(nc_p, naop))
+         if (cfmm_sph) then
+            block
+               double precision, allocatable :: mc(:,:)
+               integer :: i
+               allocate(mc(ncomp, maxval(na)*maxval(nb)))
+               do p = 1, quick_spl%npair
+                  if (loff(p) < 0) cycle
+                  call shell_pair_moments(p, xyz(:,cfmm_home(p)), mc)
+                  do i = 1, na(p)*nb(p)
+                     call cart_to_sph(mc(:,i), mom(:,loff(p)+i), cfmm_lmax)
+                  enddo
+               enddo
+               deallocate(mc)
+            end block
+         else
+            do p = 1, quick_spl%npair
+               if (loff(p) < 0) cycle
+               call shell_pair_moments(p, xyz(:,cfmm_home(p)), mom(:, loff(p)+1 : loff(p)+na(p)*nb(p)))
+            enddo
+         endif
       endif
       deallocate(mtmp)
 
@@ -798,6 +845,8 @@ contains
            &" MB; ",a,"); atoms with far partners ",i0," of ",i0,"; ",i0," MPI process(es)")') &
            trim(merge('stored    ','recomputed',cfmm_store)), mom_mb, nint(mom_budget_mb), trim(store_why), &
            nfar_atoms, natom, cf_nrank
+      if (cfmm_sph) write(io,'(" CFMM SETUP: spherical form (CFMM_SPH): ",i0," components per AO pair", &
+           &" instead of ",i0,"; applies to stored moments")') nsph, ncomp
    end subroutine cfmm_report_setup
 
 
@@ -810,7 +859,7 @@ contains
    ! recomputed here pair by pair (or read from mom with QUICK_CFMM_STORE=1),
    ! so only per-atom multipoles are held. Called by the master only.
    !------------------------------------------------------------------
-   subroutine cfmm_jfar(dense, lt, jfar, add)
+   subroutine cfmm_jfar(dense, lt, jfar, add, cart)
       use quick_shellpair_module, only: quick_spl
       use quick_molspec_module, only: natom, xyz
 #ifdef MPIV
@@ -821,16 +870,26 @@ contains
       integer, intent(in) :: lt
       double precision, intent(inout) :: jfar(:,:)
       logical, intent(in), optional :: add
+      ! cart = .true.: Cartesian moments recomputed, whatever is stored (check mode)
+      logical, intent(in), optional :: cart
 
-      double precision, allocatable :: q(:,:), v(:,:), qn(:,:), qsum(:,:), mbuf(:,:)
-      integer :: p, a, b, ia, ib, mu, nu, nc, n, k, ierr
+      double precision, allocatable :: q(:,:), v(:,:), qn(:,:), qsum(:,:), mbuf(:,:), vs(:,:)
+      integer :: p, a, b, ia, ib, mu, nu, nc, n, k, ierr, ns, nq
       integer(int64) :: o
       double precision :: f, val
-      logical :: addmode, stored
+      logical :: addmode, stored, sph
 
-      ! stored moments (QUICK_CFMM_STORE=1) or recomputed pair by pair
+      ! stored moments (QUICK_CFMM_STORE=1) or recomputed pair by pair;
+      ! stored ones may be in spherical form (CFMM_SPH), and then the atom
+      ! multipoles are summed in that form too
       stored = allocated(mom)
+      if (present(cart)) then
+         if (cart) stored = .false.
+      endif
+      sph = stored .and. cfmm_sph
       nc = (lt+1)*(lt+2)*(lt+3)/6
+      ns = (lt+1)**2
+      nq = merge(ns, nc, sph)
       allocate(q(nc,natom), v(nc,natom), mbuf(ncomp, maxval(na)*maxval(nb)))
 
       ! atom multipoles Q from this rank's pairs (home atom its own, with far
@@ -848,7 +907,7 @@ contains
                mu = afirst(p) + ia - 1
                if (stored) then
                   o = loff(p) + (ib-1)*na(p) + ia
-                  q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mom(1:nc,o)
+                  q(1:nq,b) = q(1:nq,b) + f * dense(mu,nu) * mom(1:nq,o)
                else
                   q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mbuf(1:nc,(ib-1)*na(p)+ia)
                endif
@@ -857,12 +916,22 @@ contains
       enddo
 #ifdef MPIV
       if (cf_nrank > 1) then
-         allocate(qsum(nc,natom))
-         call MPI_ALLREDUCE(q, qsum, nc*natom, MPI_DOUBLE_PRECISION, MPI_SUM, quick_comm, ierr)
-         q = qsum
+         allocate(qsum(nq,natom))
+         call MPI_ALLREDUCE(q(1:nq,:), qsum, nq*natom, MPI_DOUBLE_PRECISION, MPI_SUM, quick_comm, ierr)
+         q(1:nq,:) = qsum
          deallocate(qsum)
       endif
 #endif
+      ! spherical atom multipoles back to a Cartesian representative (same
+      ! contraction with every 1/R term), for the tree and the interactions
+      if (sph) then
+         allocate(qsum(ns,1))
+         do b = 1, natom
+            qsum(1:ns,1) = q(1:ns,b)
+            call sph_to_cart(qsum(:,1), q(:,b), lt)
+         enddo
+         deallocate(qsum)
+      endif
 
       ! box multipoles (tree), then the potential at this rank's atoms from
       ! the interaction lists built at setup
@@ -896,6 +965,14 @@ contains
       addmode = .false.
       if (present(add)) addmode = add
       if (.not. addmode) jfar = 0.0d0
+      ! spherical: the potential's Taylor coefficients V/a! in the same basis
+      if (sph) then
+         allocate(vs(ns,natom))
+         do a = 1, natom
+            if (mod(a-1, cf_nrank) /= cf_rank) cycle
+            call cart_to_sph(v(1:nc,a)*cfac(1:nc), vs(:,a), lt)
+         enddo
+      endif
       do p = 1, quick_spl%npair
          if (loff(p) < 0) cycle
          a = cfmm_home(p)
@@ -904,7 +981,10 @@ contains
             nu = bfirst(p) + ib - 1
             do ia = 1, na(p)
                mu = afirst(p) + ia - 1
-               if (stored) then
+               if (sph) then
+                  o = loff(p) + (ib-1)*na(p) + ia
+                  val = sum(mom(1:ns,o) * vs(1:ns,a))
+               else if (stored) then
                   o = loff(p) + (ib-1)*na(p) + ia
                   val = sum(mom(1:nc,o) * v(1:nc,a) * cfac(1:nc))
                else
@@ -924,7 +1004,99 @@ contains
       enddo
 
       deallocate(q, v, mbuf)
+      if (allocated(vs)) deallocate(vs)
    end subroutine cfmm_jfar
+
+
+   !------------------------------------------------------------------
+   ! sh: per order l an orthonormal basis (rows) of the harmonic
+   ! polynomials of degree l, as vectors of monomial coefficients in the
+   ! component order of cx/cy/cz: the null space of the Laplacian from
+   ! degree l to l-2, from the eigenvectors of D^T D with eigenvalue 0
+   ! (exactly 2l+1 of them).
+   !------------------------------------------------------------------
+   subroutine build_sph_basis(ierr)
+      integer, intent(inout) :: ierr
+      integer :: l, c0, nl, i, j, c, r, lwork, info
+      double precision, allocatable :: d(:,:), g(:,:), w(:), work(:)
+      allocate(sh(nsph, ncomp))
+      sh = 0.0d0
+      do l = 0, cfmm_lmax
+         c0 = l*(l+1)*(l+2)/6           ! components of order < l
+         nl = (l+1)*(l+2)/2
+         if (l < 2) then
+            do i = 1, nl
+               sh(l*l + i, c0 + i) = 1.0d0
+            enddo
+            cycle
+         endif
+         ! Laplacian of each monomial of order l, as coefficients of order l-2
+         allocate(d((l-1)*l/2, nl), g(nl,nl), w(nl))
+         d = 0.0d0
+         do j = 1, nl
+            c = c0 + j
+            if (cx(c) >= 2) then
+               r = cidx(cx(c)-2, cy(c), cz(c)) - (l-2)*(l-1)*l/6
+               d(r,j) = d(r,j) + dble(cx(c)*(cx(c)-1))
+            endif
+            if (cy(c) >= 2) then
+               r = cidx(cx(c), cy(c)-2, cz(c)) - (l-2)*(l-1)*l/6
+               d(r,j) = d(r,j) + dble(cy(c)*(cy(c)-1))
+            endif
+            if (cz(c) >= 2) then
+               r = cidx(cx(c), cy(c), cz(c)-2) - (l-2)*(l-1)*l/6
+               d(r,j) = d(r,j) + dble(cz(c)*(cz(c)-1))
+            endif
+         enddo
+         g = matmul(transpose(d), d)
+         lwork = -1
+         allocate(work(1))
+         call dsyev('V', 'U', nl, g, nl, w, work, lwork, info)
+         lwork = int(work(1))
+         deallocate(work)
+         allocate(work(lwork))
+         call dsyev('V', 'U', nl, g, nl, w, work, lwork, info)
+         ! eigenvalues ascending: the first 2l+1 must be zero, the next not
+         if (info /= 0 .or. abs(w(2*l+1)) > 1.0d-8*maxval(abs(w)) .or. &
+             (nl > 2*l+1 .and. w(min(nl,2*l+2)) < 1.0d-6)) then
+            ierr = 1
+            deallocate(d, g, w, work)
+            return
+         endif
+         do i = 1, 2*l+1
+            sh(l*l + i, c0+1:c0+nl) = g(:, i)
+         enddo
+         deallocate(d, g, w, work)
+      enddo
+   end subroutine build_sph_basis
+
+
+   ! Cartesian (orders <= lt, component order) to spherical, ms = sh m
+   subroutine cart_to_sph(m, ms, lt)
+      double precision, intent(in) :: m(:)
+      double precision, intent(out) :: ms(:)
+      integer, intent(in) :: lt
+      integer :: l, c0, nl
+      do l = 0, lt
+         c0 = l*(l+1)*(l+2)/6
+         nl = (l+1)*(l+2)/2
+         ms(l*l+1 : l*l+2*l+1) = matmul(sh(l*l+1 : l*l+2*l+1, c0+1:c0+nl), m(c0+1:c0+nl))
+      enddo
+   end subroutine cart_to_sph
+
+
+   ! spherical to a Cartesian representative, m = sh^T ms
+   subroutine sph_to_cart(ms, m, lt)
+      double precision, intent(in) :: ms(:)
+      double precision, intent(out) :: m(:)
+      integer, intent(in) :: lt
+      integer :: l, c0, nl
+      do l = 0, lt
+         c0 = l*(l+1)*(l+2)/6
+         nl = (l+1)*(l+2)/2
+         m(c0+1:c0+nl) = matmul(transpose(sh(l*l+1 : l*l+2*l+1, c0+1:c0+nl)), ms(l*l+1 : l*l+2*l+1))
+      enddo
+   end subroutine sph_to_cart
 
 
    !------------------------------------------------------------------

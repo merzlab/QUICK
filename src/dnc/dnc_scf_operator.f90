@@ -451,7 +451,7 @@
      ierr = 0
      call cfmm_setup(ierr)
      if (ierr /= 0) then
-        call PrtErr(iOutFile, 'CFMM: setup failed (the order CFMM_L / QUICK_CFMM_L must be 0..20)')
+        call PrtErr(iOutFile, 'CFMM: setup failed (the order CFMM_L / QUICK_CFMM_L must be 0..20; or no spherical basis, CFMM_SPH)')
         call quick_exit(iOutFile, 1)
      endif
      if (.not. reported) then
@@ -558,7 +558,7 @@
   !-----------------------------------------------------------------
   subroutine dnc_cfmm_check()
      use quick_cfmm_module, only: cfmm_setup, cfmm_report_setup, cfmm_jfar, cfmm_filter, &
-          cfmm_nquart, cfmm_lmax
+          cfmm_nquart, cfmm_lmax, cfmm_sph
      use quick_basis_module, only: quick_basis
      use iso_fortran_env, only: int64
      integer :: stat, ierr, lt, i, j
@@ -652,6 +652,18 @@
              &" Ha (",es10.3," kcal/mol)   cpu s ",f8.3)') &
              lt, dmax, dout, de, de*627.5095d0, t4-t3
      enddo
+     ! spherical stored moments: the same far field from the Cartesian moments
+     if (cfmm_sph) then
+        block
+           double precision, allocatable :: jc(:,:), js(:,:)
+           allocate(jc(nbasis,nbasis), js(nbasis,nbasis))
+           call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, jc, cart=.true.)
+           call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, js)
+           write(iOutFile,'(" CFMM CHECK:   spherical vs Cartesian far field, L = ",i0,": max difference ",es10.3, &
+                &" (max |J far| ",es10.3,")")') cfmm_lmax, maxval(abs(js - jc)), maxval(abs(jc))
+           deallocate(jc, js)
+        end block
+     endif
      ! where the largest difference sits (last order)
      block
         integer :: loc(2)
