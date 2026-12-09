@@ -182,7 +182,10 @@
            ! pair-list build, bra pairs dealt round-robin over the ranks
            call getOshellEriDCPairs(quick_comm_rank+1, quick_comm_size)
         else
-           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           if (.not. dense_prim_tables) then
+              call PrtErr(iOutFile, 'DnC Fock build: empty shell-pair list and no dense tables')
+              call quick_exit(iOutFile, 1)
+           endif
            do i=1,mpi_jshelln(quick_comm_rank)
               ii=mpi_jshell(quick_comm_rank,i)
               call getOshellEriDC(II)
@@ -192,7 +195,10 @@
         if (quick_spl%npair > 0) then
            call dnc_two_electron_serial_open()
         else
-           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           if (.not. dense_prim_tables) then
+              call PrtErr(iOutFile, 'DnC Fock build: empty shell-pair list and no dense tables')
+              call quick_exit(iOutFile, 1)
+           endif
            do II=1,jshell
               call getOshellEriDC(II)
            enddo
@@ -202,7 +208,10 @@
         if (quick_spl%npair > 0) then
            call dnc_two_electron_serial_open()
         else
-           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           if (.not. dense_prim_tables) then
+              call PrtErr(iOutFile, 'DnC Fock build: empty shell-pair list and no dense tables')
+              call quick_exit(iOutFile, 1)
+           endif
            do II=1,jshell
               call getOshellEriDC(II)
            enddo

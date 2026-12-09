@@ -210,7 +210,10 @@
            call getCshellEriDCPairs(quick_comm_rank+1, quick_comm_size)
            call dnc_cfmm_end()
         else
-           if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+           if (.not. dense_prim_tables) then
+              call PrtErr(iOutFile, 'DnC Fock build: empty shell-pair list and no dense tables')
+              call quick_exit(iOutFile, 1)
+           endif
            do i=1,mpi_jshelln(quick_comm_rank)
               ii=mpi_jshell(quick_comm_rank,i)
               call getCshellEriDC(II)
@@ -354,7 +357,10 @@
      logical :: check
 
      if (quick_spl%npair == 0) then
-        if (.not. dense_prim_tables) error stop 'DnC Fock build: empty shell-pair list and no dense tables'
+        if (.not. dense_prim_tables) then
+           call PrtErr(iOutFile, 'DnC Fock build: empty shell-pair list and no dense tables')
+           call quick_exit(iOutFile, 1)
+        endif
         do ish_first = 1, jshell
            call getCshellEriDC(ish_first)
         enddo
@@ -434,7 +440,10 @@
      if (.not. cfmm_prod) return
      ierr = 0
      call cfmm_setup(ierr)
-     if (ierr /= 0) error stop 'CFMM: setup failed (the order CFMM_L / QUICK_CFMM_L must be 0..20)'
+     if (ierr /= 0) then
+        call PrtErr(iOutFile, 'CFMM: setup failed (the order CFMM_L / QUICK_CFMM_L must be 0..20)')
+        call quick_exit(iOutFile, 1)
+     endif
      if (.not. reported) then
         if (master) call cfmm_report_setup(iOutFile)
         reported = .true.
@@ -506,7 +515,10 @@
         deallocate(mask)
         ion = 1
         call gpu_set_cfmm(ion)
-        if (ion == 0) error stop 'QUICK_CFMM: the near mask could not be set on the GPU'
+        if (ion == 0) then
+           call PrtErr(iOutFile, 'QUICK_CFMM: the near mask could not be set on the GPU')
+           call quick_exit(iOutFile, 1)
+        endif
      endif
 #else
      if (on) continue

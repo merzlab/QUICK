@@ -192,7 +192,8 @@ contains
       if (pmax > 0.0d0) then
          write(iOutFile,'(" DnC pair screening: the starting density has elements outside the DnC", &
               &" density pattern (max |P| = ",es10.3,"). Rerun with QUICK_SCREEN_OLD=1.")') pmax
-         error stop 'DnC pair screening: starting density outside the density pattern'
+         call PrtErr(iOutFile, 'DnC pair screening: starting density outside the density pattern')
+         call quick_exit(iOutFile, 1)
       endif
    end subroutine check_outside
 

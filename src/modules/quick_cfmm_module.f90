@@ -465,6 +465,7 @@ contains
    !------------------------------------------------------------------
    subroutine build_tree()
       use quick_molspec_module, only: natom, xyz
+      use quick_files_module, only: iOutFile
       integer, parameter :: leafcap = 8
       integer :: cap, top, n, first, last, k, oct, i, cnt(8), pos(8), ch
       integer, allocatable :: stack(:), buf(:), octof(:)
@@ -521,7 +522,10 @@ contains
          do oct = 1, 8
             if (cnt(oct) == 0) cycle
             nnode = nnode + 1
-            if (nnode > cap) error stop 'CFMM: octree capacity exceeded'
+            if (nnode > cap) then
+               call PrtErr(iOutFile, 'CFMM: octree capacity exceeded')
+               call quick_exit(iOutFile, 1)
+            endif
             ch = nnode
             nfirst(ch) = k
             nlast(ch) = k + cnt(oct) - 1
