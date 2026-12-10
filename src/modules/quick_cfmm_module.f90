@@ -80,6 +80,7 @@ module quick_cfmm_module
    public :: near_ptr, near_list, cfmm_hp_ptr, cfmm_hp_list
    public :: cfmm_ready, cfmm_lmax, cfmm_ws, cfmm_eps, cfmm_sph
    public :: cfmm_setup, cfmm_jfar, cfmm_report_setup, cfmm_pout, cfmm_ksafe, cfmm_near_mask
+   public :: cfmm_ladapt, cfmm_nterm, cfmm_cost_full, cfmm_cost_used
    public :: cfmm_groups, cfmm_grp, cfmm_gloc, cfmm_goff, cfmm_gmask, cfmm_nkonly, cfmm_kmask_on, cfmm_kmask_off
 
    ! While cfmm_filter is set the pair-list ERI driver skips far quartets.
@@ -154,6 +155,20 @@ module quick_cfmm_module
    ! Either way the far field adds, for every far group pair of a near
    ! atom pair, the group multipoles T(R_AB) Q(group) into the potential
    ! of the target group. Not used on the GPU (atom mask only).
+   ! Order per far-field term (QUICK_CFMM_LADAPT=1, default off): with x =
+   ! (sum of the two radii) / distance, a term's truncation error scales as
+   ! x^(l+1). Each term gets the lowest order l with x^(l+1) <= xref^(L+1),
+   ! xref = 1/wsbox: the error bound of a box taken whole at the edge of
+   ! the box test, which is validated at L. Terms with x >= xref keep L.
+   ! Radii: extl (atoms) and nrefl (boxes), see cfmm_epsorder.
+   ! Radii for the order rule: extents down to QUICK_CFMM_EPSORDER (default
+   ! epsbox), so the rule can follow the spread of the charge rather than
+   ! its 1e-12 tail. extl per atom, nrefl per box.
+   logical, save :: cfmm_ladapt = .false.
+   double precision, save :: cfmm_epsorder = -1.0d0
+   double precision, allocatable, save :: extl(:), nrefl(:)
+   integer, save :: cfmm_lmin = 2
+   integer(int64), save :: cfmm_nterm = 0, cfmm_cost_full = 0, cfmm_cost_used = 0
    integer, save :: cfmm_groups = 0
    ! distance factor for group pairs (QUICK_CFMM_GWS): far when |R_A - R_B|
    ! > gws (gext + gext). Default ws for option 2 (the group exchange
@@ -264,7 +279,7 @@ contains
 
       integer :: p, ii, jj, mu, nu, iao, a, b, c, k, ax, ay
       integer(int64) :: naop, o
-      double precision :: r, rb
+      double precision :: r, rb, rl
       double precision, allocatable :: mtmp(:)
       integer :: ksafe_i, tree_i, store_i, sph_i, nc_p, fmm_i
 
@@ -287,6 +302,14 @@ contains
       call env_int('QUICK_CFMM_FMM', fmm_i)
       if (quick_method%cfmm_fmm >= 0) fmm_i = quick_method%cfmm_fmm
       cfmm_fmm = (fmm_i /= 0) .and. cfmm_tree
+      block
+         integer :: la
+         la = 0
+         call env_int('QUICK_CFMM_LADAPT', la)
+         cfmm_ladapt = (la /= 0)
+         call env_int('QUICK_CFMM_LMIN', cfmm_lmin)
+         call env_real('QUICK_CFMM_EPSORDER', cfmm_epsorder)
+      end block
       cfmm_groups = 0
       call env_int('QUICK_CFMM_GROUPS', cfmm_groups)
       if (quick_method%cfmm_groups >= 0) cfmm_groups = quick_method%cfmm_groups
@@ -349,9 +372,11 @@ contains
 
       ! extents (and the overlap check) from the moments about the home atom;
       ! the moments themselves are stored, if at all, after the lists below
-      allocate(ext(natom), mtmp(ncomp), pext(quick_spl%npair), extb(natom))
+      if (cfmm_epsorder <= 0.0d0) cfmm_epsorder = cfmm_epsbox
+      allocate(ext(natom), mtmp(ncomp), pext(quick_spl%npair), extb(natom), extl(natom))
       ext = 0.0d0
       extb = 0.0d0
+      extl = 0.0d0
       pext = 0.0d0
       s_check = 0.0d0
       s_max = 0.0d0
@@ -361,8 +386,9 @@ contains
             nu = bfirst(p) + b - 1
             do iao = 1, na(p)
                mu = afirst(p) + iao - 1
-               call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r, rb)
+               call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r, rb, rl)
                extb(a) = max(extb(a), rb)
+               extl(a) = max(extl(a), rl)
                ext(a) = max(ext(a), r)
                pext(p) = max(pext(p), r)
                s_check = max(s_check, abs(mtmp(1) - quick_qm_struct%s(max(mu,nu),min(mu,nu))))
@@ -667,7 +693,7 @@ contains
 
       cap = 4*natom + 16
       allocate(tperm(natom), nfirst(cap), nlast(cap), nparent(cap), nchild(8,cap), &
-               ncent(3,cap), nreff(cap), nhalf(cap), atom_leaf(natom), stack(cap), &
+               ncent(3,cap), nreff(cap), nrefl(cap), nhalf(cap), atom_leaf(natom), stack(cap), &
                buf(natom), octof(natom))
       tperm = [(i, i = 1, natom)]
       lo = minval(xyz(:,1:natom), dim=2)
@@ -736,9 +762,11 @@ contains
       enddo
       do n = 1, nnode
          nreff(n) = 0.0d0
+         nrefl(n) = 0.0d0
          do k = nfirst(n), nlast(n)
             i = tperm(k)
             nreff(n) = max(nreff(n), sqrt(sum((xyz(:,i) - ncent(:,n))**2)) + extb(i))
+            nrefl(n) = max(nrefl(n), sqrt(sum((xyz(:,i) - ncent(:,n))**2)) + extl(i))
          enddo
       enddo
       deallocate(stack, buf, octof, nhalf)
@@ -938,7 +966,8 @@ contains
       loc = 0.0d0
       do k = 1, nm2l
          if (mod(k-1, cf_nrank) /= cf_rank) cycle
-         call add_interaction(ncent(:,m2l_t(k)) - ncent(:,m2l_s(k)), qn(:,m2l_s(k)), lt, nc, loc(:,m2l_t(k)))
+         call add_term(ncent(:,m2l_t(k)) - ncent(:,m2l_s(k)), nrefl(m2l_t(k)) + nrefl(m2l_s(k)), &
+                       qn(:,m2l_s(k)), lt, loc(:,m2l_t(k)))
       enddo
 #ifdef MPIV
       if (cf_nrank > 1) then
@@ -1086,6 +1115,40 @@ contains
 
 
    ! v(1:nc) += sum_b q(b) (-1)^|b| / b! T_(a+b)(r), |a|+|b| <= lt
+   ! One far-field term at order lt, or lower with cfmm_ladapt (see there);
+   ! rad: sum of the two radii.
+   subroutine add_term(r, rad, q, lt, v)
+      double precision, intent(in) :: r(3), rad, q(:)
+      integer, intent(in) :: lt
+      double precision, intent(inout) :: v(:)
+      integer :: l
+      double precision :: x, xref
+      l = lt
+      if (cfmm_ladapt .and. lt > cfmm_lmin) then
+         x = rad / sqrt(sum(r**2))
+         xref = 1.0d0 / cfmm_wsbox
+         if (x < xref) then
+            if (x <= 0.0d0) then
+               l = cfmm_lmin
+            else
+               l = ceiling(dble(lt+1) * log(xref) / log(x) - 1.0d-12) - 1
+               l = max(cfmm_lmin, min(lt, l))
+            endif
+         endif
+      endif
+      cfmm_nterm = cfmm_nterm + 1
+      cfmm_cost_full = cfmm_cost_full + nc6(lt)
+      cfmm_cost_used = cfmm_cost_used + nc6(l)
+      call add_interaction(r, q, l, (l+1)*(l+2)*(l+3)/6, v)
+   contains
+      ! (a,b) component pairs with |a|+|b| <= l: binomial(l+6, 6)
+      integer(int64) function nc6(ll)
+         integer, intent(in) :: ll
+         nc6 = int(ll+6,int64)*(ll+5)*(ll+4)*(ll+3)*(ll+2)*(ll+1)/720
+      end function nc6
+   end subroutine add_term
+
+
    subroutine add_interaction(r, q, lt, nc, v)
       double precision, intent(in) :: r(3), q(:)
       integer, intent(in) :: lt, nc
@@ -1330,9 +1393,9 @@ contains
          do k = int_ptr(a), int_ptr(a+1)-1
             n = int_ent(k)
             if (n > 0) then
-               call add_interaction(xyz(:,a) - ncent(:,n), qn(:,n), lt, nc, v(:,a))
+               call add_term(xyz(:,a) - ncent(:,n), extl(a) + nrefl(n), qn(:,n), lt, v(:,a))
             else
-               call add_interaction(xyz(:,a) - xyz(:,-n), q(:,-n), lt, nc, v(:,a))
+               call add_term(xyz(:,a) - xyz(:,-n), extl(a) + extl(-n), q(:,-n), lt, v(:,a))
             endif
          enddo
       enddo
@@ -1815,7 +1878,7 @@ contains
    ! normalization, as in the overlap matrix). rext: extent of the pair's
    ! charge about h, down to cfmm_eps.
    !------------------------------------------------------------------
-   subroutine ao_pair_moments(mu, nu, h, m, rext, rextb)
+   subroutine ao_pair_moments(mu, nu, h, m, rext, rextb, rextl)
       use quick_basis_module, only: quick_basis, aexp, dcoeff, itype, ncontract
       use quick_molspec_module, only: xyz
       integer, intent(in) :: mu, nu
@@ -1823,7 +1886,7 @@ contains
       double precision, intent(out) :: m(:)
       double precision, intent(out) :: rext
       ! extent down to cfmm_epsbox (box test)
-      double precision, intent(out), optional :: rextb
+      double precision, intent(out), optional :: rextb, rextl
 
       integer :: i, j, c, d
       double precision :: a, b, pexp, pc(3), ra(3), rb(3), w, m1(0:cfmm_lmax,3), kab, g
@@ -1833,6 +1896,7 @@ contains
       m = 0.0d0
       rext = 0.0d0
       if (present(rextb)) rextb = 0.0d0
+      if (present(rextl)) rextl = 0.0d0
       do i = 1, ncontract(mu)
          a = aexp(i,mu)
          do j = 1, ncontract(nu)
@@ -1852,6 +1916,10 @@ contains
             g = abs(w) * kab * (3.14159265358979324d0/pexp)**1.5d0
             if (g > cfmm_eps) then
                rext = max(rext, sqrt(sum((pc-h)**2)) + sqrt(log(g/cfmm_eps)/pexp) &
+                    + 0.5d0*dble(sum(itype(:,mu)) + sum(itype(:,nu)))/sqrt(pexp))
+            endif
+            if (present(rextl)) then
+               if (g > cfmm_epsorder) rextl = max(rextl, sqrt(sum((pc-h)**2)) + sqrt(log(g/cfmm_epsorder)/pexp) &
                     + 0.5d0*dble(sum(itype(:,mu)) + sum(itype(:,nu)))/sqrt(pexp))
             endif
             if (present(rextb)) then

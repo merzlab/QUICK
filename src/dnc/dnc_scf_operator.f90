@@ -465,7 +465,7 @@
 
   subroutine dnc_cfmm_end()
      use quick_cfmm_module, only: cfmm_jfar, cfmm_filter, cfmm_nquart, cfmm_lmax, cfmm_pout, &
-          cfmm_nint_node, cfmm_nint_atom
+          cfmm_nint_node, cfmm_nint_atom, cfmm_ladapt, cfmm_nterm, cfmm_cost_full, cfmm_cost_used
      double precision :: t0, t1
      integer, save :: ncall = 0
      integer :: stat
@@ -486,6 +486,9 @@
 #endif
      ! Every rank adds the far field of its own atoms' pairs to its part of
      ! the Fock matrix; the parts are summed with the Fock matrix afterwards.
+     cfmm_nterm = 0
+     cfmm_cost_full = 0
+     cfmm_cost_used = 0
      call cpu_time(t0)
      ! added straight into the Fock matrix (no nbasis x nbasis temporary)
      call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, quick_qm_struct%o, add=.true.)
@@ -508,6 +511,9 @@
      write(iOutFile,'(" CFMM: exact quartets ",a,", far-field J cpu s ",f8.3, &
           &" (",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",a)') &
           trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, trim(adjustl(cpout))
+     if (cfmm_ladapt .and. ncall == 1) write(iOutFile,'(" CFMM: order per term (QUICK_CFMM_LADAPT): ",i0, &
+          &" terms on this rank at ",f5.1," % of the full-order cost")') cfmm_nterm, &
+          100.0d0*dble(cfmm_cost_used)/dble(max(cfmm_cost_full,1_8))
   end subroutine dnc_cfmm_end
 
 
