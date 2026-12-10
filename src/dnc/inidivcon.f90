@@ -47,7 +47,7 @@ subroutine inidivcon(natomsaved)
                                  mpi_dc_fragn, mpi_dc_frag, mpi_dc_nbasis, BasisFragMaxOverlap, &
                                  BasisFragCount, BasisFragList, BasisFragLocalIdx, &
                                  GPUFragOffset, GPUUseCompactO, GPUCompactOBuf
-  use quick_basis_module, only: quick_basis, nbasis, jshell
+  use quick_basis_module, only: quick_basis, nbasis, jshell, dense_prim_tables
   use quick_method_module, only: quick_method
   use quick_molspec_module, only: quick_molspec, natom, xyz
   use quick_files_module, only: iOutFile, iPDBFile, PDBFileName, &
@@ -302,9 +302,12 @@ subroutine inidivcon(natomsaved)
   allocate(temp1d(natomt))
   allocate(temp2d(natomt,natomt))
   allocate(isurv(np))
+  if (allocated(Ftmp)) deallocate(Ftmp)
+  allocate(Ftmp(natomt))
   allocate(kshells(natom))
   allocate(kshellf(natom))
-  allocate(dcconnect(jshell,jshell))
+  ! not needed when the pair-list build screens on the DnC patterns
+  if (dense_prim_tables) allocate(dcconnect(jshell,jshell))
   if (quick_method%mp2) allocate(nelecmp2sub(np))
 
   !===================================================================
@@ -332,11 +335,7 @@ subroutine inidivcon(natomsaved)
      enddo
 
      ! dcconnect : flag to show the connectivity of fragments
-     do i=1,jshell
-        do j=1,jshell
-           dcconnect(i,j)=0
-        enddo
-     enddo
+     if (allocated(dcconnect)) dcconnect = 0
 
      ! divconmfcc and buffer2log : flag to show appliable method
      do i=1,np
@@ -993,12 +992,14 @@ subroutine inidivcon(natomsaved)
                  enddo
               enddo
 
-              do itemp=kshells(Iblockatom),kshellf(Iblockatom)
-                 do jtemp=kshells(Jblockatom),kshellf(Jblockatom)
-                    dcconnect(itemp,jtemp)=1
-                    dcconnect(jtemp,itemp)=1
+              if (allocated(dcconnect)) then
+                 do itemp=kshells(Iblockatom),kshellf(Iblockatom)
+                    do jtemp=kshells(Jblockatom),kshellf(Jblockatom)
+                       dcconnect(itemp,jtemp)=1
+                       dcconnect(jtemp,itemp)=1
+                    enddo
                  enddo
-              enddo
+              endif
            enddo
         enddo
      enddo
@@ -1042,6 +1043,7 @@ subroutine inidivcon(natomsaved)
   if (allocated(temp1d)) deallocate(temp1d)
   if (allocated(temp2d)) deallocate(temp2d)
   if (allocated(isurv)) deallocate(isurv)
+  if (allocated(Ftmp)) deallocate(Ftmp)
 
   ! dcsub/dcsubn/np are now consistent on every rank (STEP 4's broadcast
   ! above), so every rank can build this lookup locally -- cheap integer

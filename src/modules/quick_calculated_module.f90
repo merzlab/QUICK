@@ -349,7 +349,7 @@ contains
          enddo
 
          npair=(nbasis*(nbasis+1))/2
-         ns8=(ns8*(ns8+1))/2
+         ns8=(npair*(npair+1))/2
          if(.not. allocated(self%aoint2e)) allocate(self%aoint2e(ns8))
       endif
 
@@ -554,8 +554,8 @@ contains
       call MPI_BCAST(self%denseOld,nbasis2,mpi_double_precision,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(self%iDegen,nbasis,mpi_integer,0,quick_comm,quick_mpi_error)
 
-      call MPI_BCAST(self%Mulliken,nbasis2,mpi_double_precision,0,quick_comm,quick_mpi_error)
-      call MPI_BCAST(self%Lowdin,nbasis2,mpi_double_precision,0,quick_comm,quick_mpi_error)
+      call MPI_BCAST(self%Mulliken,natom,mpi_double_precision,0,quick_comm,quick_mpi_error)
+      call MPI_BCAST(self%Lowdin,natom,mpi_double_precision,0,quick_comm,quick_mpi_error)
 
       call MPI_BCAST(self%EEl,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(self%Exc,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
