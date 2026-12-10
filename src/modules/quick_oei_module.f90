@@ -4,7 +4,7 @@
 !                                                                     !
 ! Previous contributors: Yipu Miao, Xio He, Alessandro Genoni,        !
 !                         Ken Ayers & Ed Brothers                     !
-!                                                                     ! 
+!                                                                     !
 ! Copyright (C) 2021-2022 Merz lab                                    !
 ! Copyright (C) 2021-2022 Götz lab                                    !
 !                                                                     !
@@ -14,7 +14,7 @@
 !_____________________________________________________________________!
 
 !---------------------------------------------------------------------!
-! This module contains all one electron integral (oei) & oei gradient ! 
+! This module contains all one electron integral (oei) & oei gradient !
 ! code.                                                               !
 !---------------------------------------------------------------------!
 
@@ -52,7 +52,7 @@ contains
       double precision :: sum2mat
 
      RECORD_TIME(timer_begin%tE)
-  
+
      if(.not. deltaO) quick_qm_struct%E1e=0.0d0
      quick_qm_struct%E1e=quick_qm_struct%E1e+sum2mat(quick_qm_struct%dense,quick_qm_struct%oneElecO,nbasis)
 
@@ -65,13 +65,11 @@ contains
 
      RECORD_TIME(timer_end%tE)
      timer_cumer%TE=timer_cumer%TE+timer_end%TE-timer_begin%TE
-  
+
   end subroutine get1eEnergy
 
 subroutine get1e(deltaO)
-   use quick_basis_module, only: nbasis, jshell, quick_basis
-   ! DEACTIVATED with the pair/distance boundary (see quick_mm_embed_module.f90):
-   ! use quick_mm_embed_module, only: mm_pair_set_charges, mm_pair_restore_charges, mm_pair_begin
+   use quick_basis_module, only: nbasis, jshell
    use quick_timer_module, only: timer_begin, timer_end, timer_cumer
    use quick_calculated_module, only: quick_qm_struct
    use quick_method_module, only: quick_method
@@ -90,14 +88,13 @@ subroutine get1e(deltaO)
    use quick_mpi_module, only: bMPI, quick_comm_rank, MIN_1E_MPI_BASIS
    use mpi
 #endif
-   
+
    implicit none
 
    integer :: Ibas, IIsh, JJsh, i
 
    double precision :: temp2d(nbasis,nbasis)
    double precision :: trhc
-   ! integer :: mmierr_oei              ! DEACTIVATED: MMEMBED charge-substitution guard
    logical, intent(in) :: deltaO
 
    !------------------------------------------------
@@ -162,38 +159,11 @@ subroutine get1e(deltaO)
            enddo
          endif
 #else
-         ! DEACTIVATED: the per-shell-pair charge substitution that MMPAIR and
-         ! the distance boundary needed. See the note in
-         ! quick_mm_embed_module.f90 -- a pair-dependent one-electron
-         ! Hamiltonian is not the Hamiltonian of any physical system; this was
-         ! measured and confirmed not viable. MMSUBSYS is unaffected: it builds
-         ! its per-fragment Hcore in src/dnc/mm_embed_hcore.f90, where every
-         ! element of a block sees the same nuclei.
-         !
-         ! if (quick_method%mmembed .and. (quick_method%mmscope .eq. 2 .or. &
-         !     quick_method%mmcutoff .gt. 0.0d0)) then
-         !    ! MM charges are the resting state the per-pair flip assumes.
-         !    call mm_pair_begin()
-         !    do IIsh=1,jshell
-         !       do JJsh=IIsh,jshell
-         !          call mm_pair_set_charges(quick_basis%katom(IIsh), &
-         !                                   quick_basis%katom(JJsh))
-         !          call attrashell(IIsh,JJsh)
-         !       enddo
-         !    enddo
-         !    mmierr_oei = 0
-         !    call mm_pair_restore_charges(iOutFile, mmierr_oei)
-         !    if (mmierr_oei /= 0) then
-         !       call PrtErr(iOutFile,'The MMEMBED one-electron charge substitution did nothing.')
-         !       call quick_exit(iOutFile,1)
-         !    endif
-         ! else
          do IIsh=1,jshell
             do JJsh=IIsh,jshell
                call attrashell(IIsh,JJsh)
             enddo
          enddo
-         ! endif
 #endif
 
          RECORD_TIME(timer_end%T1eV)
@@ -203,7 +173,7 @@ subroutine get1e(deltaO)
 
 #ifdef CEW
          if ( quick_cew%use_cew ) then
-            
+
             RECORD_TIME(timer_begin%Tcew)
 
             call quick_cew_prescf()
@@ -214,7 +184,7 @@ subroutine get1e(deltaO)
 
          end if
 #endif
-         
+
          call copySym(quick_qm_struct%o,nbasis)
 
          quick_qm_struct%oneElecO(:,:) = quick_qm_struct%o(:,:)
@@ -266,17 +236,6 @@ subroutine get1e(deltaO)
 
      endif
 
-     ! Cleared on EVERY rank, not just master. The MPI branch below already
-     ! does this unconditionally; here it sat inside the if(master) above, so
-     ! on the one configuration that routes every rank through this branch
-     ! under MPI (nbasis <= MIN_1E_MPI_BASIS) every non-master rank kept
-     ! bCalc1e true for the whole run. That was harmless while nothing read the
-     ! flag per-rank -- the block it guards is master-only anyway -- but
-     ! dnc_scf_operator.f90 now reads it to decide whether the GPU still has a
-     ! consumer this cycle, and a flag meaning "first cycle" on one rank and
-     ! "every cycle" on another cannot be used for that. Idempotent on master,
-     ! which has already set it false.
-     bCalc1e = .false.
 #ifdef MPIV
    else
     RECORD_TIME(timer_begin%t1e)
@@ -401,12 +360,12 @@ subroutine kineticO(IBAS)
    use quick_molspec_module, only: xyz
 
    implicit none
-   
+
    double precision :: ai, aj, F, OJI, xyzxi, xyzxj, xyzyi, xyzyj, xyzzi, xyzzj
    double precision :: Px, Py, Pz
    integer :: Icon, ix, iy, iz, Jbas, Jcon, jx, jy, jz
 
-   integer Ibas 
+   integer Ibas
    integer g_count
    double precision g_table(200)
    double precision :: valopf
@@ -429,7 +388,7 @@ subroutine kineticO(IBAS)
 
       g_count = ix+iy+iz+jx+jy+jz+2
 
-      OJI = 0.d0 
+      OJI = 0.d0
       do Icon=1,ncontract(ibas)
          ai = aexp(Icon,Ibas)
 
@@ -439,7 +398,7 @@ subroutine kineticO(IBAS)
 
            valopf = opf(ai, aj, dcoeff(Jcon,Jbas), dcoeff(Icon,Ibas), xyzxi, xyzyi, xyzzi, xyzxj, xyzyj, xyzzj)
 
-           if(abs(valopf) .gt. quick_method%coreIntegralCutoff) then 
+           if(abs(valopf) .gt. quick_method%coreIntegralCutoff) then
 
              ! The first part is the kinetic energy.
              call gpt(aj,ai,xyzxj,xyzyj,xyzzj,xyzxi,xyzyi,xyzzi,Px,Py,Pz,g_count,g_table)

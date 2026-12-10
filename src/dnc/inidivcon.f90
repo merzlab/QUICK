@@ -1150,8 +1150,7 @@ subroutine inidivcon(natomsaved)
   if (quick_method%DivCon .and. quick_method%densdiis .and. &
       .not.quick_method%dcmp2only .and. .not.quick_method%MP2 .and. &
       .not.quick_method%grad .and. .not.quick_method%opt .and. &
-      .not.quick_method%freq .and. .not.quick_method%DFT .and. &
-      .not.(quick_method%mmembed .and. quick_method%mmscope .eq. 1)) then
+      .not.quick_method%freq .and. .not.quick_method%DFT) then
      call BuildBasisFragMap
      if (master) then
         write(iOutfile,'(a)')
@@ -1596,7 +1595,6 @@ subroutine divideX
    use quick_mpi_module, only: bMPI, quick_comm_rank
 #endif
   use quick_method_module, only: quick_method
-  use quick_mm_embed_module, only: ndcbas
   implicit none
 
   ! Former implicit locals, declared explicitly with no change to their
@@ -1628,27 +1626,14 @@ subroutine divideX
       ifrag=itt
 #endif
      ! XIAO HE reconsider
+     allocate(Odcsubtemp(nbasisdc(itt),nbasisdc(itt)))
+     allocate(VECtemp(nbasisdc(itt),nbasisdc(itt)))
+     allocate(Vtemp(3,nbasisdc(itt)))
+     allocate(EVAL1temp(nbasisdc(itt)))
+     allocate(IDEGEN1temp(nbasisdc(itt)))
 
-     ! DNCCAPOP (route (a) step 4b): orthogonalise the fragment's FULL capped
-     ! index space. SMatrixDCSub holds the capped overlap by then
-     ! (dnc_fill_capped_overlap, called from getEnergy just above), and every
-     ! per-fragment array here is sized by NNmax, which step 2 raised to
-     ! ndcbas_max. Without DNCCAPOP this is nbasisdc(itt) and nothing changes.
-     if (quick_method%dnccapop) then
-        nk = ndcbas(itt)
-     else
-        nk = nbasisdc(itt)
-     endif
-     nbasis=nk
-
-     allocate(Odcsubtemp(nk,nk))
-     allocate(VECtemp(nk,nk))
-     allocate(Vtemp(3,nk))
-     allocate(EVAL1temp(nk))
-     allocate(IDEGEN1temp(nk))
-
-     do iixiao=1,nbasis
-        do jjxiao=1,nbasis
+     do iixiao=1,nbasisdc(itt)
+        do jjxiao=1,nbasisdc(itt)
            Odcsubtemp(iixiao,jjxiao)=Smatrixdcsub(iixiao,jjxiao,ifrag)
         enddo
      enddo
@@ -1686,20 +1671,20 @@ subroutine divideX
      ! 2)  X has to be symmetric. Thus we only have to fill the bottom
      ! half. (Lower Diagonal)
 
-     do I=1,nbasis
+     do I=1,nbasisdc(itt)
         Sminhalf(I) = EVAL1temp(I)**(-.5d0)
         !        print*,'test',I,Sminhalf(I)
      enddo
 
      ! Transpose U onto X then copy on to U.  Now U contains U transpose.
 
-     do I = 1,nbasis
-        do J = 1,nbasis
+     do I = 1,nbasisdc(itt)
+        do J = 1,nbasisdc(itt)
            quick_scratch%hold(I,J) = VECtemp(J,I)
         enddo
      enddo
-     do I = 1,nbasis
-        do J = 1,nbasis
+     do I = 1,nbasisdc(itt)
+        do J = 1,nbasisdc(itt)
            VECtemp(J,I) = quick_scratch%hold(J,I)
         enddo
      enddo
@@ -1707,10 +1692,10 @@ subroutine divideX
      ! Now calculate X.
      ! Xij = Sum(k=1,m) Transpose(U)kj * s^(-.5)kk * Transpose(U)ki
 
-     do I = 1,nbasis
-        do J=I,nbasis
+     do I = 1,nbasisdc(itt)
+        do J=I,nbasisdc(itt)
            sum = 0.d0
-           do K=1,nbasis
+           do K=1,nbasisdc(itt)
               sum = VECtemp(K,I)*VECtemp(K,J)*Sminhalf(K)+sum
            enddo
            Xdcsub(I,J,ifrag) = sum

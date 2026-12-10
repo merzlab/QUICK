@@ -597,7 +597,7 @@ endif
    ! if (master)
 
 #ifdef MPIV
-   if (bMPI .and. .not.(quick_method%mmembed .and. quick_method%mmscope .eq. 1)) then
+   if (bMPI) then
       call MPI_BCAST(quick_qm_struct%o,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
    endif
 #endif
@@ -1023,19 +1023,6 @@ endif
       call MPI_BARRIER(quick_comm,quick_mpi_error)
    endif
 #endif
-
-   ! Route (a) step 4b: how many electrons the caps ended up holding. Reported
-   ! on the last cycle, whichever way the loop ends -- at convergence because
-   ! that is the only point at which the number means anything, and on a
-   ! failure to converge because then it is the first thing to look at, so it
-   ! must not be the one number a failure hides.
-   !
-   ! Outside if(master) and after diisdone has been broadcast, because PDCSub
-   ! and SMatrixDCSub are allocated per rank: the cap population is a sum over
-   ! every rank's fragments, so the routine is collective. This single site
-   ! replaces the two inside the master-only block above, which between them
-   ! covered exactly the same two exits.
-   if (diisdone .and. quick_method%dnccapop) call dnc_report_cap_electrons(iOutFile)
 
    if (quick_method%debug)  call debug_SCF(jscf)
   enddo
