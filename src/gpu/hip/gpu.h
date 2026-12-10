@@ -20,7 +20,7 @@ extern "C" void gpu_new(
 extern "C" void gpu_init_device_(int *);
 extern "C" void gpu_delete_(int *);
 extern "C" void gpu_get_device_info_(int *, int *, int *,
-        int *, double *, char *, int *, int *, int *, int *);
+        int *, double *, char *, int *, char *, int *, int *, int *, int *);
 
 // molecule, basis sets, and some other information
 extern "C" void gpu_upload_method_(int *, bool *, double *);
@@ -30,6 +30,8 @@ extern "C" void gpu_upload_cutoff_(QUICKDouble *, QUICKDouble *, QUICKDouble *,
 extern "C" void gpu_upload_cutoff_matrix_(QUICKDouble *, QUICKDouble *);
 extern "C" void gpu_upload_dcconnect_(int *);
 extern "C" void gpu_upload_onthefly_(bool *);
+extern "C" void gpu_upload_cfmm_near_(int *, int *);
+extern "C" void gpu_set_cfmm_(int *);
 extern "C" void gpu_upload_energy_(QUICKDouble *);
 extern "C" void gpu_upload_calculated_(QUICKDouble *, QUICKDouble *, QUICKDouble *, QUICKDouble *);
 extern "C" void gpu_upload_beta_density_matrix_(QUICKDouble *);

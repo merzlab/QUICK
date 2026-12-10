@@ -24,7 +24,7 @@
 
      program quick
 
-     use quick_cutoff_module, only: schwarzoff
+     use quick_cutoff_module, only: schwarzoff, build_shell_pair_list, check_shell_pair_list
      use quick_exception_module, only: RaiseException
 
     use quick_eri_cshell_module, only: getEriPrecomputables
@@ -42,7 +42,8 @@
     use quick_method_module, only : quick_method
      use quick_files_module, only: ioutfile, outFileName
     use quick_molspec_module, only: quick_molspec, natom, alloc
-    use quick_basis_module, only: nbasis
+    use quick_basis_module, only: nbasis, dense_prim_tables
+    use quick_dnc_screen_module, only: scr_setup, scr_on, scr_report
     use quick_files_module, only: write_molden, set_quick_files, print_quick_io_file
     use quick_files_module, only: mfccXyzFileName, mfccRptXyzFileName
     ! DNCFRAG's summary names the subsystem geometry files it wrote.
@@ -228,6 +229,10 @@
     !------------------------------------------------------------------
     ! 3. Read Molecule Structure
     !-----------------------------------------------------------------
+    ! A serial divide and conquer energy builds its Fock matrix from the
+    ! shell-pair list alone, so the dense primitive-pair tables and Ycutoff
+    ! are not allocated (after the MFCC fragment SCFs above, which use them).
+    dense_prim_tables = .not. pair_list_only()
     SAFE_CALL(getMol(ierr))
 
     ! Assemble the MFCC guess now that the global basis exists. getMol is what
@@ -307,30 +312,26 @@
 !        call getEnergy(failed)
 !      endif
 !   else
-        call getEriPrecomputables   ! pre-calculate 2 indices coeffecient to save time
-        call schwarzoff ! pre-calculate schwarz cutoff criteria
+        if (dense_prim_tables) then
+            call getEriPrecomputables   ! pre-calculate 2 indices coeffecient to save time
+            call schwarzoff ! pre-calculate schwarz cutoff criteria
+        endif
 
-        ! MMEMBED: measure each fragment's own one-electron Hamiltonian against
-        ! the global one. Placed after the precomputables because it drives the
-        ! ordinary attraction path, and before the SCF because it borrows (and
-        ! restores) quick_qm_struct%o as scratch. Nothing it computes is
-        ! applied -- see the header of mm_embed_hcore.f90 for why the charge
-        ! substitution cannot be switched on until the matching ERI truncation
-        ! lands with it.
-        !
-        ! NOT master-only. This is the only routine that fills OneDCSub, the
-        ! per-fragment dH_k that mm_embed_build_operators and
-        ! mm_embed_build_operators_frag seed every fragment operator from, and
-        ! OneDCSub is now allocated per rank (NNmax x NNmax x
-        ! mpi_dc_fragn(rank)). Running it on master alone left every other
-        ! rank's OneDCSub untouched, so each rank's own fragments were seeded
-        ! with uninitialised memory -- and master itself wrote fragment itt
-        ! into slot itt, which is neither in bounds nor the slot it later
-        ! reads. It now walks this rank's share and stores into the local slot;
-        ! the collectives inside combine the diagnostics, so every rank has to
-        ! reach it.
-        if (quick_method%mmembed) then
-            SAFE_CALL(mm_embed_hcore_delta(iOutFile, ierr))
+        ! List of significant shell pairs for divide and conquer, built
+        ! without the dense tables; checked against them when they exist.
+        ! Every MPI rank builds the same list (and the screening data), so
+        ! that each can take its share of the pair-list Fock build. Only
+        ! with PAIRLIST or CFMM (use_pair_list).
+        if ((quick_method%DIVCON .or. quick_method%DCMP2only) .and. use_pair_list()) then
+            SAFE_CALL(build_shell_pair_list(ierr))
+            if (dense_prim_tables .and. master) call check_shell_pair_list(iOutFile)
+            ! integral screening on the DnC patterns instead of the dense
+            ! cutmatrix/dcconnect tables (quick_dnc_screen_module)
+            if (screen_eligible()) then
+                call scr_setup()
+                scr_on = .true.
+                if (master) call scr_report(iOutFile)
+            endif
         endif
     endif
 
@@ -518,5 +519,65 @@
 #endif
 
     call finalize(iOutFile,ierr,0)
+
+contains
+
+    ! True for a run whose only two-electron integrals are the divide and
+    ! conquer HF Fock builds of the pair-list driver (serial or MPI): no
+    ! gradients, optimization, frequencies, MP2, DFT, conventional SCF or
+    ! GPU, all of which use the dense tables. QUICK_PAIR_ERI_CHECK
+    ! (compare with the shell loops) also needs them.
+    ! The shell-pair list and pattern screening are used when asked for:
+    ! keyword PAIRLIST, or CFMM (keyword, or QUICK_CFMM=1), which needs
+    ! them, or one of the diagnostics that test them (QUICK_CFMM_CHECK,
+    ! QUICK_SCREEN_CHECK, QUICK_PAIR_ERI_CHECK, QUICK_SCREEN_STATS; they
+    ! would otherwise be ignored). Otherwise DnC runs exactly as before,
+    ! over the shell loops.
+    logical function use_pair_list()
+        character(len=20), parameter :: vars(5) = [character(len=20) :: 'QUICK_CFMM', &
+             'QUICK_CFMM_CHECK', 'QUICK_SCREEN_CHECK', 'QUICK_PAIR_ERI_CHECK', 'QUICK_SCREEN_STATS']
+        integer :: stat, i
+        use_pair_list = quick_method%pairlist .or. quick_method%cfmm
+        do i = 1, size(vars)
+            call get_environment_variable(trim(vars(i)), status=stat)
+            if (stat == 0 .or. stat == -1) use_pair_list = .true.
+        enddo
+    end function use_pair_list
+
+    logical function pair_list_only()
+        integer :: stat
+
+        pair_list_only = use_pair_list() .and. quick_method%DIVCON .and. quick_method%HF .and. &
+             .not. (quick_method%DCMP2only .or. quick_method%MP2 .or. quick_method%DFT .or. &
+                    quick_method%opt .or. quick_method%grad .or. quick_method%freq .or. &
+                    quick_method%nodirect)
+#if defined(GPU) || defined(MPIV_GPU)
+        pair_list_only = .false.
+#endif
+        call get_environment_variable('QUICK_PAIR_ERI_CHECK', status=stat)
+        if (stat == 0 .or. stat == -1) pair_list_only = .false.
+        ! the screening check and the old screening need the dense tables
+        call get_environment_variable('QUICK_SCREEN_CHECK', status=stat)
+        if (stat == 0 .or. stat == -1) pair_list_only = .false.
+        call get_environment_variable('QUICK_SCREEN_OLD', status=stat)
+        if (stat == 0 .or. stat == -1) pair_list_only = .false.
+    end function pair_list_only
+
+    ! The pattern-based pair screening serves the CPU DnC HF pair-list
+    ! build, serial or MPI (each rank holds the same data); the GPU kernels
+    ! read the dense cutmatrix. QUICK_SCREEN_OLD=1 keeps the dense tables.
+    logical function screen_eligible()
+        integer :: stat
+
+        screen_eligible = use_pair_list() .and. quick_method%DIVCON .and. quick_method%HF .and. &
+             .not. (quick_method%DCMP2only .or. quick_method%MP2 .or. quick_method%DFT .or. &
+                    quick_method%opt .or. quick_method%grad .or. quick_method%freq .or. &
+                    quick_method%nodirect)
+#if defined(GPU) || defined(MPIV_GPU)
+        screen_eligible = .false.
+#endif
+        call get_environment_variable('QUICK_SCREEN_OLD', status=stat)
+        if (stat == 0 .or. stat == -1) screen_eligible = .false.
+    end function screen_eligible
 
     end program quick

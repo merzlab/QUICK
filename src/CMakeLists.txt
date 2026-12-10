@@ -22,13 +22,12 @@ set(QUICK_MODULES_SOURCES
 	quick_mpi_module.f90 quick_constants_module.f90 quick_method_module.f90 quick_io_module.f90
 	quick_molspec_module.f90 quick_gaussian_class_module.f90 quick_size_module.f90
 	quick_basis_module.f90 quick_calculated_module.f90 quick_magma_module.f90 quick_overlap_module.f90
-	quick_divcon_module.f90 quick_mm_embed_module.f90
-	quick_ecp_module.f90 quick_electrondensity_module.f90
+	quick_divcon_module.f90 quick_dnc_pattern_module.f90 quick_ecp_module.f90 quick_electrondensity_module.f90
 	quick_files_module.f90 quick_timer_module.f90 quick_gridpoints_module.f90
 	quick_mfcc_module.f90 quick_mfcc_species_module.f90 quick_mfcc_repeat_module.f90 quick_params_module.f90 quick_pb_module.f90
 	quick_scratch_module.f90 quick_scf_module.f90
 	quick_grad_cshell_module.f90 quick_api_module.f90 quick_api_test_module.f90
-	quick_cutoff_module.f90 quick_exception_module.f90 quick_input_parser_module.f90
+	quick_shellpair_module.f90 quick_cfmm_module.f90 quick_dnc_screen_module.f90 quick_cutoff_module.f90 quick_exception_module.f90 quick_input_parser_module.f90
 	quick_eri_cshell_module.f90 quick_eri_grad_cshell_module.f90 quick_oei_module.f90
 	quick_dft_module.f90 quick_scf_operator_module.f90 quick_uscf_operator_module.f90
 	quick_uscf_module.f90 quick_sad_guess_module.f90 quick_optimizer_module.f90
@@ -148,7 +147,7 @@ target_compile_options(libquick PRIVATE
 if(HDF5)
 	target_compile_definitions(libquick PRIVATE
 		"$<$<COMPILE_LANGUAGE:Fortran>:${HDF5_Fortran_DEFINITIONS}>" "RESTART_HDF5")
-	target_include_directories(libquick PRIVATE 
+	target_include_directories(libquick PRIVATE
 		"$<$<COMPILE_LANGUAGE:Fortran>:${HDF5_Fortran_INCLUDE_DIRS}>")
 	config_module_dirs(libquick quick/serial libxc/serial ${HDF5_Fortran_INCLUDE_DIRS})
 	target_link_libraries(libquick PRIVATE xc octree ${QUICK_LAPACK} ${QUICK_BLAS}
@@ -324,7 +323,7 @@ endif()
 
 add_executable(quick ${MAIN_SOURCES})
 set_target_properties(quick PROPERTIES LINKER_LANGUAGE Fortran)
-target_compile_options(quick PRIVATE 
+target_compile_options(quick PRIVATE
 	"$<$<COMPILE_LANGUAGE:Fortran>:${OPT_FFLAGS}>")
 if(HDF5)
 	target_compile_definitions(quick PRIVATE

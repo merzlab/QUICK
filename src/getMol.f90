@@ -17,7 +17,7 @@ subroutine getMol(ierr)
     use quick_molspec_module, only: set_quick_molspec, print_quick_molspec
     use quick_calculated_module, only: quick_qm_struct, allocate_quick_qm_struct, init_quick_qm_struct
     use quick_basis_module, only: quick_basis, nbasis, cutprim, normalize_basis, allocate_basis, &
-                                   print_quick_basis, dc_eri_onthefly, gpu_eri_onthefly
+                                   print_quick_basis
     use quick_files_module, only: iOutfile, iDataFile, inFile, inFileName, dataFileName, isTemplate
     use quick_exception_module, only: RaiseException
 
@@ -31,7 +31,6 @@ subroutine getMol(ierr)
 
    integer :: fail
 
-   logical :: present
    integer :: i,j,k,itemp
    integer, intent(inout) :: ierr
 
@@ -102,13 +101,8 @@ subroutine getMol(ierr)
 
    call allocate_basis(quick_basis)
    call allocate_quick_qm_struct(quick_qm_struct)
-   ! cutprim/Xcoeff aren't allocated at all when dc_eri_onthefly() -- see
-   ! allocate_basis (quick_basis_module.f90) -- so skip zero-initializing
-   ! them here. Xcoeff is also unallocated for gpu_eri_onthefly(), but
-   ! cutprim stays allocated for GPU regardless (gpu_upload_cutoff_matrix),
-   ! so the two need separate gates.
-   if (.not. dc_eri_onthefly()) cutprim = 0.0d0
-   if (.not. (dc_eri_onthefly() .or. gpu_eri_onthefly())) quick_basis%Xcoeff = 0.0d0
+   if (allocated(cutprim)) cutprim = 0.0d0
+   if (allocated(quick_basis%Xcoeff)) quick_basis%Xcoeff = 0.0d0
    call init_quick_qm_struct(quick_qm_struct)
 
    !-----------MPI/MASTER------------------------
@@ -275,7 +269,6 @@ subroutine initialGuess(ierr)
 
    integer, intent(inout) :: ierr
 
-   logical :: present
    integer :: failed, fail
    character(len=80) :: keyWD
    integer n,sadAtom
@@ -286,61 +279,32 @@ subroutine initialGuess(ierr)
    call zeroMatrix(quick_qm_struct%dense,nbasis)
    if (quick_method%unrst) call zeroMatrix(quick_qm_struct%denseb,nbasis)
 
-   present = .false.
+   ! MFCC Initial Guess
+   !if(quick_method%MFCC)then
+   !   call MFCC_initial_guess
+   !endif
 
-   if (present) then
-      call quick_open(iDataFile, dataFileName, 'O', 'U', 'W',.true.,ierr)
-      CHECK_ERROR(ierr)
-
-      ! read first part, which is restricted or alpha density matrix
-      call read_real8_rank3(iDataFile, "dense", nbasis, nbasis, 1, quick_qm_struct%dense, failed)
-
-      if(quick_method%unrst) then
-         failed = 0
-         ! read second part, which is beta density matrix
-         call read_real8_rank3(iDataFile, "denseb", nbasis, nbasis, 1, quick_qm_struct%dense, failed)
-         if (failed .eq. 0) then
-            call PrtWrn(iOutFile,"CONVERTING RESTRICTED DENSITY TO UNRESTRICTED")
-            do I=1,nbasis
-               do J =1,nbasis
-                  quick_qm_struct%dense(J,I) = quick_qm_struct%dense(J,I)/2.d0
-                  quick_qm_struct%denseb(J,I) = quick_qm_struct%dense(J,I)
-               enddo
-            enddo
+   !  SAD initial guess or density read from checkpoint
+   if (quick_method%readden) then
+      if (master) then
+         call chk_read('dense', nbasis, nbasis, quick_qm_struct%dense)
+         if (quick_method%unrst) then
+            call chk_read('denseb', nbasis, nbasis, quick_qm_struct%denseb)
          endif
       endif
-      close(iDataFile)
-
-   else
-
-
-      ! MFCC Initial Guess
-      !if(quick_method%MFCC)then
-      !   call MFCC_initial_guess
-      !endif
-
-      !  SAD initial guess or density read from checkpoint
-      if (quick_method%readden) then
-         if (master) then
-            call chk_read('dense', nbasis, nbasis, quick_qm_struct%dense)
-            if (quick_method%unrst) then
-               call chk_read('denseb', nbasis, nbasis, quick_qm_struct%denseb)
-            endif
-         endif
-      else if (quick_method%SAD) then
-         call getSadDense
-      endif
-
-      if(quick_method%unrst .and. .not. quick_method%readden) then
-        do I=1,nbasis
-          do J =1,nbasis
-            quick_qm_struct%dense(J,I) = quick_qm_struct%dense(J,I)/2.d0
-            quick_qm_struct%denseb(J,I) = quick_qm_struct%dense(J,I)
-          enddo
-        enddo
-      endif
-
+   else if (quick_method%SAD) then
+      call getSadDense
    endif
+
+   if(quick_method%unrst .and. .not. quick_method%readden) then
+     do I=1,nbasis
+       do J =1,nbasis
+         quick_qm_struct%dense(J,I) = quick_qm_struct%dense(J,I)/2.d0
+         quick_qm_struct%denseb(J,I) = quick_qm_struct%dense(J,I)
+       enddo
+     enddo
+   endif
+
 
    ! debug initial guess
    if (quick_method%debug) call debugInitialGuess

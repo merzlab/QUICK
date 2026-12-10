@@ -17,7 +17,7 @@ subroutine readbasis(natomxiao,natomstart,natomfinal,nbasisstart,nbasisfinal,ier
    use quick_molspec_module, only: quick_molspec, natom
    use quick_basis_module, only: quick_basis, ncontract, itype, aexp, dcoeff, &
                                  Yxiao, Yxiaotemp, Yxiaoprim, attraxiao, attraxiaoopt, &
-                                 Ycutoff, cutmatrix, cutprim, JJJ, &
+                                 Ycutoff, cutmatrix, cutprim, dense_prim_tables, JJJ, &
                                  nbasis, nShell, nprim, jshell, jbasis, maxcontract, &
                                  allocate_quick_basis, normalize_basis
    use quick_scratch_module, only: quick_scratch, allocate_quick_scratch
@@ -331,8 +331,8 @@ subroutine readbasis(natomxiao,natomstart,natomfinal,nbasisstart,nbasisfinal,ier
    ! =============END MPI/ALL NODES=====================
 
    ! Allocate the arrays now that we know the sizes
-   if(.not. allocated(Ycutoff)) allocate(Ycutoff(nshell,nshell))
-   if(.not. allocated(cutmatrix)) allocate(cutmatrix(nshell,nshell))
+   if(dense_prim_tables .and. .not. allocated(Ycutoff)) allocate(Ycutoff(nshell,nshell))
+   if(dense_prim_tables .and. .not. allocated(cutmatrix)) allocate(cutmatrix(nshell,nshell))
    if(.not. allocated(aex)) allocate(aex(nprim ))
    if(.not. allocated(gcs)) allocate(gcs(nprim ))
    if(.not. allocated(gcp)) allocate(gcp(nprim ))
@@ -341,8 +341,8 @@ subroutine readbasis(natomxiao,natomstart,natomfinal,nbasisstart,nbasisfinal,ier
    if(.not. allocated(gcg)) allocate(gcg(nprim ))
 
    ! initialize the array values to zero
-   Ycutoff      = 0.0d0
-   cutmatrix    = 0.0d0
+   if (allocated(Ycutoff)) Ycutoff = 0.0d0
+   if (allocated(cutmatrix)) cutmatrix = 0.0d0
    aex          = 0.0d0
    gcs          = 0.0d0
    gcp          = 0.0d0

@@ -186,6 +186,10 @@ module quick_method_module
         logical :: dncfrag = .false.   ! DnC fragment only, no SCF (DNCFRAG)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
+        logical :: pairlist = .false.  ! DnC HF: shell-pair list and pattern screening (PAIRLIST)
+        logical :: cfmm = .false.      ! DnC HF: CFMM far-field Coulomb (CFMM); implies PAIRLIST
+        integer :: cfmm_l = -1         ! its multipole order (CFMM_L=n); -1: default
+        integer :: cfmm_mem = -1       ! MB allowed for stored moments (CFMM_MEM=n); -1: default
 
         ! this part is about ECP
         logical :: ecp                 ! ECP
@@ -382,6 +386,10 @@ module quick_method_module
             call MPI_BCAST(self%bondcomplete,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%dncfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%densdiis,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%pairlist,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%cfmm,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%cfmm_l,1,mpi_integer,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%cfmm_mem,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%ifragbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%iSG,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%iscf,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -591,6 +599,18 @@ module quick_method_module
             endif
             if (self%dncfrag) write(io,'(" DIVIDE AND CONQUER FRAGMENTATION ONLY: NO SCF ")')
             if (self%densdiis) write(io,'(" DIIS ON THE DENSITY RESIDUAL (DIVIDE AND CONQUER) ")')
+            if (self%pairlist) write(io,'(" SHELL-PAIR LIST AND PATTERN SCREENING (DIVIDE AND CONQUER) ")')
+            if (self%cfmm .and. self%unrst) write(io,'(" CFMM: closed-shell HF only; not used for this", &
+                 &" open-shell job (the shell-pair list and pattern screening are) ")')
+            if (self%cfmm .and. (self%opt .or. self%grad .or. self%freq)) write(io,'(" CFMM: serves", &
+                 &" single-point energies; not used with gradients, optimizations or frequencies ")')
+            if (self%cfmm) then
+               if (self%cfmm_l >= 0) then
+                  write(io,'(" CFMM FAR-FIELD COULOMB (DIVIDE AND CONQUER), ORDER L = ",i0)') self%cfmm_l
+               else
+                  write(io,'(" CFMM FAR-FIELD COULOMB (DIVIDE AND CONQUER) ")')
+               endif
+            endif
 
             if (self%FMM)  write(io,'(" FAST MULTIPOLE METHOD = TRUE ")')
 
@@ -873,6 +893,24 @@ module quick_method_module
                 self%fragxyz=.true.
             endif
             if (found_keyword(keyWD,'DENSDIIS'))   self%densdiis=.true.
+            if (found_keyword(keyWD,'PAIRLIST'))   self%pairlist=.true.
+            if (found_keyword(keyWD,'CFMM'))       self%cfmm=.true.
+            ! the far field needs the shell-pair list
+            if (self%cfmm) self%pairlist=.true.
+            if (found_keyword(keyWD,'CFMM_MEM')) then
+               call read(keyWD,'CFMM_MEM', self%cfmm_mem)
+               if (self%cfmm_mem < 0) then
+                  call PrtErr(OUTFILEHANDLE, "CFMM_MEM (MB) must not be negative.")
+                  call quick_exit(OUTFILEHANDLE,1)
+               endif
+            endif
+            if (found_keyword(keyWD,'CFMM_L')) then
+               call read(keyWD,'CFMM_L', self%cfmm_l)
+               if (self%cfmm_l < 0 .or. self%cfmm_l > 20) then
+                  call PrtErr(OUTFILEHANDLE, "CFMM_L must be between 0 and 20.")
+                  call quick_exit(OUTFILEHANDLE,1)
+               endif
+            endif
             if (found_keyword(keyWD,'FMM'))        self%FMM=.true.
             if (found_keyword(keyWD,'MP2'))        self%MP2=.true.
             if (found_keyword(keyWD,'HF'))         self%HF=.true.
@@ -1365,6 +1403,10 @@ module quick_method_module
             self%bondcomplete = .false.! extend subsystems by one covalent shell
             self%dncfrag = .false.     ! DnC fragment only, no SCF (DNCFRAG)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
+            self%pairlist = .false.    ! shell-pair list and pattern screening for DnC HF (PAIRLIST)
+            self%cfmm = .false.        ! CFMM far-field Coulomb for DnC HF (CFMM)
+            self%cfmm_l = -1           ! CFMM multipole order (CFMM_L=n), -1: default
+            self%cfmm_mem = -1         ! CFMM moment memory budget in MB (CFMM_MEM=n), -1: default
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
 
             self%iscf = 200

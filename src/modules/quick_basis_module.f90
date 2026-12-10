@@ -158,6 +158,12 @@ module quick_basis_module
 
    ! they are for Schwartz cutoff
    double precision, allocatable, dimension(:,:) :: Ycutoff,cutmatrix,cutprim
+
+   ! .false. when the run never needs the dense primitive-pair tables
+   ! (Apri, Kpri, Ppri, cutprim, Xcoeff) nor Ycutoff: a serial divide and
+   ! conquer energy, whose Fock build reads the shell-pair list
+   ! (quick_shellpair_module) instead. Set by main before getMol.
+   logical :: dense_prim_tables = .true.
    double precision, allocatable, dimension(:,:,:,:) :: Yxiaoprim !Yxiaoprim only used at shwartz cutoff
 
    ! for MP2
@@ -312,6 +318,11 @@ contains
       implicit none
 
       type (quick_basis_type) :: self
+
+      ! Pair-list-only DnC HF (main.f90, pair_list_only): the integral code
+      ! takes these from the shell-pair list (quick_spl), so none of them
+      ! is allocated.
+      if (.not. dense_prim_tables) return
 
       ! Apri/Kpri/cutprim/Ppri/Xcoeff are jbasis^2-scale (jbasis^2*16 for
       ! Xcoeff) -- a hard memory wall for large DnC systems (e.g. ~604GB
