@@ -265,6 +265,18 @@ subroutine get1e(deltaO)
        timer_cumer%TSCF = timer_cumer%TSCF+timer_end%T1e-timer_begin%T1e
 
      endif
+
+     ! Cleared on EVERY rank, not just master. The MPI branch below already
+     ! does this unconditionally; here it sat inside the if(master) above, so
+     ! on the one configuration that routes every rank through this branch
+     ! under MPI (nbasis <= MIN_1E_MPI_BASIS) every non-master rank kept
+     ! bCalc1e true for the whole run. That was harmless while nothing read the
+     ! flag per-rank -- the block it guards is master-only anyway -- but
+     ! dnc_scf_operator.f90 now reads it to decide whether the GPU still has a
+     ! consumer this cycle, and a flag meaning "first cycle" on one rank and
+     ! "every cycle" on another cannot be used for that. Idempotent on master,
+     ! which has already set it false.
+     bCalc1e = .false.
 #ifdef MPIV
    else
     RECORD_TIME(timer_begin%t1e)

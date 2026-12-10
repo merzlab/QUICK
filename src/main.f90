@@ -317,7 +317,19 @@
         ! applied -- see the header of mm_embed_hcore.f90 for why the charge
         ! substitution cannot be switched on until the matching ERI truncation
         ! lands with it.
-        if (quick_method%mmembed .and. master) then
+        !
+        ! NOT master-only. This is the only routine that fills OneDCSub, the
+        ! per-fragment dH_k that mm_embed_build_operators and
+        ! mm_embed_build_operators_frag seed every fragment operator from, and
+        ! OneDCSub is now allocated per rank (NNmax x NNmax x
+        ! mpi_dc_fragn(rank)). Running it on master alone left every other
+        ! rank's OneDCSub untouched, so each rank's own fragments were seeded
+        ! with uninitialised memory -- and master itself wrote fragment itt
+        ! into slot itt, which is neither in bounds nor the slot it later
+        ! reads. It now walks this rank's share and stores into the local slot;
+        ! the collectives inside combine the diagnostics, so every rank has to
+        ! reach it.
+        if (quick_method%mmembed) then
             SAFE_CALL(mm_embed_hcore_delta(iOutFile, ierr))
         endif
     endif

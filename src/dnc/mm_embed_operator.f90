@@ -59,13 +59,18 @@ subroutine mm_embed_build_operators(eel, ierr)
    use quick_basis_module, only: quick_basis, jshell
    use quick_calculated_module, only: quick_qm_struct
    use quick_divcon_module, only: np, dcsub, dcsubn, ODCSub, OneDCSub, kshells, kshellf, &
-                                  dclogic, invdcoverlap
+                                  dclogic, invdcoverlap, mpi_dc_fragn, mpi_dc_frag
    use quick_method_module, only: quick_method
    use quick_eri_cshell_module, only: getCshellEriDC
    use quick_mm_embed_module, only: mm_embed_set_frag, mm_embed_clear_frag
    use quick_files_module, only: iOutFile
    use quick_molspec_module, only: quick_molspec, natom
    use quick_mm_embed_module, only: mm_atom_chg
+   use quick_mpi_module, only: bMPI, master
+#if defined(MPIV)
+   use mpi
+   use quick_mpi_module, only: quick_comm, quick_comm_rank
+#endif
    implicit none
 
    double precision, intent(out) :: eel
@@ -80,6 +85,14 @@ subroutine mm_embed_build_operators(eel, ierr)
    logical, allocatable :: insub(:)
    double precision :: sumzq, qcomp, qsum, qmin, qmax, qbare
    integer :: ncomp, nchg, nbare
+   integer :: myrank, ifrag, ierror
+
+   myrank = 0
+#ifdef MPIV
+     if (bMPI) then
+        myrank =quick_comm_rank
+   endif
+#endif
 
    eel = 0.0d0
    if (.not.quick_method%mmembed) return
@@ -110,8 +123,13 @@ subroutine mm_embed_build_operators(eel, ierr)
    ! optimization. Borrow it, do not consume it.
    osave = quick_qm_struct%o
 
-   do itt = 1, np
-
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
       nb = dcsubn(itt)
 
       !--------------------------------------------------------------
@@ -136,9 +154,11 @@ subroutine mm_embed_build_operators(eel, ierr)
             do jxiao2 = 1, dcsubn(itt)
                j2 = dcsub(itt,jxiao2)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
+                  ! OneDCSub is indexed by this rank's LOCAL slot, like ODCSub
+                  ! below -- not by the global subsystem number itt.
                   quick_qm_struct%o(itemp,jtemp) = quick_qm_struct%oneElecO(itemp,jtemp) &
                      + OneDCSub( kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                                     kstart2+jtemp-quick_basis%first_basis_function(j2)+1,itt)
+                                     kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag)
                enddo
                kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
                                  - quick_basis%first_basis_function(j2) + 1
@@ -242,7 +262,7 @@ subroutine mm_embed_build_operators(eel, ierr)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
                   li = kstart1+itemp-quick_basis%first_basis_function(j)+1
                   lj = kstart2+jtemp-quick_basis%first_basis_function(j2)+1
-                  ODCSub(li,lj,itt) = quick_qm_struct%o(itemp,jtemp)
+                  ODCSub(li,lj,ifrag) = quick_qm_struct%o(itemp,jtemp)
 
                   ! Electronic energy, accumulated here because this is the
                   ! one place that holds both this fragment's Fock matrix and
@@ -279,7 +299,7 @@ subroutine mm_embed_build_operators(eel, ierr)
                   ! 1/2 sum P (H + F), which is the q=Z regression gate.
                   if (dclogic(itt,jxiao,jxiao2) .eq. 0) then
                      hk = quick_qm_struct%oneElecO(itemp,jtemp)
-                     fk = ODCSub(li,lj,itt)
+                     fk = ODCSub(li,lj,ifrag)
                      eel = eel + 0.5d0 * invdcoverlap(j,j2) &
                                        * quick_qm_struct%dense(itemp,jtemp) * (hk + fk)
                   endif
@@ -297,17 +317,30 @@ subroutine mm_embed_build_operators(eel, ierr)
    quick_qm_struct%o = osave
    deallocate(osave, insub)
 
+#ifdef MPIV
+   if (bMPI) then
+      call MPI_ALLREDUCE(MPI_IN_PLACE, eel, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, nchg, 1, mpi_integer, MPI_SUM, quick_comm, IERROR)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, nbare, 1, mpi_integer, MPI_SUM, quick_comm, IERROR)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, qsum, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, qmin, 1, mpi_double_precision, MPI_MIN, quick_comm, IERROR)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, qmax, 1, mpi_double_precision, MPI_MAX, quick_comm, IERROR)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, qbare, 1, mpi_double_precision, MPI_MAX, quick_comm, IERROR)
+   endif
+#endif
    ! One line per operator build, i.e. per SCF cycle: the compensation is
    ! self-consistent, so its convergence is part of the SCF's.
-   if (quick_method%mmcomp) then
-      write(iOutFile,'(" MMCOMP: cut-bond charge per fragment mean ",f9.5," min ",f9.5, &
-         &" max ",f9.5," e; ",i0," charges")', advance='no') &
-         qsum/dble(max(np,1)), qmin, qmax, nchg
-      if (nbare .gt. 0) then
-         write(iOutFile,'("; ",i0," fragment(s) without cut bonds, |residual| <= ",f9.5)') &
-            nbare, qbare
-      else
-         write(iOutFile,'(a)') ''
+   if (master) then
+      if (quick_method%mmcomp) then
+         write(iOutFile,'(" MMCOMP: cut-bond charge per fragment mean ",f9.5," min ",f9.5, &
+            &" max ",f9.5," e; ",i0," charges")', advance='no') &
+            qsum/dble(max(np,1)), qmin, qmax, nchg
+         if (nbare .gt. 0) then
+            write(iOutFile,'("; ",i0," fragment(s) without cut bonds, |residual| <= ",f9.5)') &
+               nbare, qbare
+         else
+            write(iOutFile,'(a)') ''
+         endif
       endif
    endif
 
@@ -531,7 +564,7 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    use quick_basis_module, only: quick_basis, jshell
    use quick_calculated_module, only: quick_qm_struct
    use quick_divcon_module, only: np, dcsub, dcsubn, nbasisdc, ODCSub, OneDCSub, &
-                                  dclogic, invdcoverlap, NNmax, PDCSub
+                                  dclogic, invdcoverlap, NNmax, PDCSub, mpi_dc_fragn, mpi_dc_frag
    use quick_method_module, only: quick_method
    use quick_eri_cshell_module, only: getCshellEri
    use quick_cutoff_module, only: cshell_density_cutoff
@@ -539,6 +572,11 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
                                     mm_embed_clear_frag, ndcbas, dnc_cap_in_operator, &
                                     dnc_frag_hcore
    use quick_files_module, only: iOutFile
+   use quick_mpi_module, only: bMPI, master
+#if defined(MPIV)
+   use mpi
+   use quick_mpi_module, only: quick_comm, quick_comm_rank
+#endif
    implicit none
 
    double precision, intent(out) :: eel
@@ -558,6 +596,15 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    ! runs every cycle -- it costs one comparison over the real block -- but
    ! printing it every cycle would bury the SCF table.
    logical, save :: hgate_done = .false.
+   integer :: myrank, ifrag, ierror
+   double precision :: hgbuf_in(2), hgbuf_out(2)
+
+   myrank = 0
+#ifdef MPIV
+     if (bMPI) then
+        myrank =quick_comm_rank
+   endif
+#endif
 
    eel = 0.0d0
    if (.not.quick_method%mmembed) return
@@ -568,12 +615,14 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    ! there is no screen to switch off. The analogous gate on this path is the
    ! single-fragment limit, where there are no boundaries and so no caps.
    if (quick_method%mmnotrunc) then
-      write(iOutFile,'(" DNCCAP: MMNOTRUNC cannot be combined with the per-fragment")')
-      write(iOutFile,'(" basis operator build. MMNOTRUNC switches off an integral screen,")')
-      write(iOutFile,'(" and this path has no screen -- the fragment basis contains only")')
-      write(iOutFile,'(" the fragment''s own shells. For an exactness check use a single")')
-      write(iOutFile,'(" fragment instead (a DNCRB larger than the molecule), where there")')
-      write(iOutFile,'(" are no subsystem boundaries and therefore no caps.")')
+      if (master) then
+         write(iOutFile,'(" DNCCAP: MMNOTRUNC cannot be combined with the per-fragment")')
+         write(iOutFile,'(" basis operator build. MMNOTRUNC switches off an integral screen,")')
+         write(iOutFile,'(" and this path has no screen -- the fragment basis contains only")')
+         write(iOutFile,'(" the fragment''s own shells. For an exactness check use a single")')
+         write(iOutFile,'(" fragment instead (a DNCRB larger than the molecule), where there")')
+         write(iOutFile,'(" are no subsystem boundaries and therefore no caps.")')
+      endif
       ierr = 59
       return
    endif
@@ -595,7 +644,13 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    hgate_all = -1.0d0
    hgate_frag = 0
 
-   do itt = 1, np
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
 
       nr = nbasisdc(itt)
       if (dnc_cap_in_operator) then
@@ -626,7 +681,8 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
       !--------------------------------------------------------------
       hloc = 0.0d0
       dloc = 0.0d0
-      if (dnc_cap_in_operator) dloc(1:n,1:n) = PDCSub(1:n,1:n,itt)
+      ! PDCSub, like ODCSub and OneDCSub, is indexed by this rank's local slot.
+      if (dnc_cap_in_operator) dloc(1:n,1:n) = PDCSub(1:n,1:n,ifrag)
       kstart1 = 0
       do jxiao = 1, dcsubn(itt)
          j = dcsub(itt,jxiao)
@@ -637,7 +693,7 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
                   li = kstart1+itemp-quick_basis%first_basis_function(j)+1
                   lj = kstart2+jtemp-quick_basis%first_basis_function(j2)+1
-                  hloc(li,lj) = quick_qm_struct%oneElecO(itemp,jtemp) + OneDCSub(itt,li,lj)
+                  hloc(li,lj) = quick_qm_struct%oneElecO(itemp,jtemp) + OneDCSub(li,lj,ifrag)
                   dloc(li,lj) = quick_qm_struct%dense(itemp,jtemp)
                enddo
                kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
@@ -782,7 +838,7 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
                do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
                   li = kstart1+itemp-quick_basis%first_basis_function(j)+1
                   lj = kstart2+jtemp-quick_basis%first_basis_function(j2)+1
-                  ODCSub(li,lj,itt) = floc(li,lj)
+                  ODCSub(li,lj,ifrag) = floc(li,lj)
                   if (dclogic(itt,jxiao,jxiao2) .eq. 0) then
                      hk = quick_qm_struct%oneElecO(itemp,jtemp)
                      fk = floc(li,lj)
@@ -818,8 +874,8 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
       if (dnc_cap_in_operator) then
          do li = nr+1, n
             do lj = 1, n
-               ODCSub(li,lj,itt) = floc(li,lj)
-               ODCSub(lj,li,itt) = floc(lj,li)
+               ODCSub(li,lj,ifrag) = floc(li,lj)
+               ODCSub(lj,li,ifrag) = floc(lj,li)
             enddo
          enddo
       endif
@@ -829,6 +885,17 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    quick_qm_struct%o(1:NNmax,1:NNmax)     = osave
    quick_qm_struct%dense(1:NNmax,1:NNmax) = dsave
    deallocate(hloc, dloc, floc, osave, dsave)
+
+#ifdef MPIV
+   if (bMPI) then
+      hgbuf_in(1) = hgate_all
+      hgbuf_in(2) = dble(hgate_frag)
+      call MPI_ALLREDUCE(hgbuf_in, hgbuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MAXLOC, quick_comm, IERROR)
+      hgate_all   = hgbuf_out(1)
+      hgate_frag = nint(hgbuf_out(2))
+      call MPI_ALLREDUCE(MPI_IN_PLACE, eel, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+   endif
+#endif
 
    !--------------------------------------------------------------
    ! The step 4b gate, reported once. The two H_k derivations are
@@ -846,32 +913,36 @@ subroutine mm_embed_build_operators_frag(eel, ierr)
    ! bury the SCF table.
    if (hgate_all .ge. 0.0d0) then
       if (hgate_all .gt. 1.0d-9) then
-         write(iOutFile,'(a)')
-         write(iOutFile,'(" ======= DnC CAPPED FRAGMENT Hcore (step 4b) =======")')
-         write(iOutFile,'("  real block, direct build vs oneElecO + dH_k:")')
-         write(iOutFile,'("  max deviation = ",es12.4,"  (fragment ",i0,")")') &
-            hgate_all, hgate_frag
-         write(iOutFile,'("  FAILED: the one-electron Hamiltonian built in the fragment basis")')
-         write(iOutFile,'("  does not reproduce the gathered one on the real functions. Both")')
-         write(iOutFile,'("  describe the same operator over the same functions, so they must")')
-         write(iOutFile,'("  agree. Suspect the external-charge list (the atoms outside the")')
-         write(iOutFile,'("  fragment, at their MM charges) or the fragment basis ordering.")')
-         write(iOutFile,'(" ===================================================")')
+         if (master) then
+            write(iOutFile,'(a)')
+            write(iOutFile,'(" ======= DnC CAPPED FRAGMENT Hcore (step 4b) =======")')
+            write(iOutFile,'("  real block, direct build vs oneElecO + dH_k:")')
+            write(iOutFile,'("  max deviation = ",es12.4,"  (fragment ",i0,")")') &
+               hgate_all, hgate_frag
+            write(iOutFile,'("  FAILED: the one-electron Hamiltonian built in the fragment basis")')
+            write(iOutFile,'("  does not reproduce the gathered one on the real functions. Both")')
+            write(iOutFile,'("  describe the same operator over the same functions, so they must")')
+            write(iOutFile,'("  agree. Suspect the external-charge list (the atoms outside the")')
+            write(iOutFile,'("  fragment, at their MM charges) or the fragment basis ordering.")')
+            write(iOutFile,'(" ===================================================")')
+         endif
          ierr = 59
          return
       endif
       if (.not.hgate_done) then
          hgate_done = .true.
-         write(iOutFile,'(a)')
-         write(iOutFile,'(" ======= DnC CAPPED FRAGMENT Hcore (step 4b) =======")')
-         write(iOutFile,'("  real block, direct build vs oneElecO + dH_k:")')
-         write(iOutFile,'("  max deviation = ",es12.4,"  (fragment ",i0,")")') &
-            hgate_all, hgate_frag
-         write(iOutFile,'("  The fragment-basis one-electron Hamiltonian reproduces the gathered")')
-         write(iOutFile,'("  one on the real functions, so the cap rows and columns it adds are")')
-         write(iOutFile,'("  built by the same machinery that reproduces the known block.")')
-         write(iOutFile,'(" ===================================================")')
-         call flush(iOutFile)
+         if (master) then
+            write(iOutFile,'(a)')
+            write(iOutFile,'(" ======= DnC CAPPED FRAGMENT Hcore (step 4b) =======")')
+            write(iOutFile,'("  real block, direct build vs oneElecO + dH_k:")')
+            write(iOutFile,'("  max deviation = ",es12.4,"  (fragment ",i0,")")') &
+               hgate_all, hgate_frag
+            write(iOutFile,'("  The fragment-basis one-electron Hamiltonian reproduces the gathered")')
+            write(iOutFile,'("  one on the real functions, so the cap rows and columns it adds are")')
+            write(iOutFile,'("  built by the same machinery that reproduces the known block.")')
+            write(iOutFile,'(" ===================================================")')
+            call flush(iOutFile)
+         endif
       endif
    endif
 

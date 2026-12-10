@@ -2508,20 +2508,40 @@ contains
    ! instead of a seam between two.                                      !
    !--------------------------------------------------------------------!
    subroutine dnc_fill_capped_overlap(io, ierr)
-      use quick_divcon_module, only: np, SMatrixDCSub
+      use quick_divcon_module, only: np, SMatrixDCSub, mpi_dc_fragn, mpi_dc_frag
+      use quick_mpi_module, only: master
+#if defined(MPIV)
+      use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
       implicit none
       integer, intent(in) :: io
       integer, intent(inout) :: ierr
 
       integer :: itt, n, ialloc
       double precision, allocatable :: sfrag(:,:)
+      ! SMatrixDCSub is allocated per rank as (NNmax,NNmax,mpi_dc_fragn(rank)),
+      ! so this walks THIS rank's fragments and writes the local slot. Every
+      ! rank has to run it: its own XDCSub comes from its own SMatrixDCSub in
+      ! DivideX right after, and no other rank can fill it for it.
+      integer :: myrank, ifrag
 
       if (.not.allocated(ndcbas)) then
          ierr = 59
          return
       endif
 
+      myrank = 0
+#if defined(MPIV)
+      if (bMPI) myrank = quick_comm_rank
+#endif
+
+#if defined(MPIV)
+      do ifrag = 1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
       do itt = 1, np
+         ifrag = itt
+#endif
          n = ndcbas(itt)
          allocate(sfrag(n,n), stat=ialloc)
          if (ialloc /= 0) then
@@ -2536,13 +2556,15 @@ contains
          call dnc_frag_basis_exit(ierr)
          if (ierr /= 0) return
 
-         SMatrixDCSub(1:n,1:n,itt) = sfrag(1:n,1:n)
+         SMatrixDCSub(1:n,1:n,ifrag) = sfrag(1:n,1:n)
          deallocate(sfrag)
       enddo
 
-      write(io,'(a)')
-      write(io,'(" DNCCAPOP: SMatrixDCSub now holds the capped per-fragment overlap,")')
-      write(io,'(" so divideX orthogonalises the full capped index space.")')
+      if (master) then
+         write(io,'(a)')
+         write(io,'(" DNCCAPOP: SMatrixDCSub now holds the capped per-fragment overlap,")')
+         write(io,'(" so divideX orthogonalises the full capped index space.")')
+      endif
 
    end subroutine dnc_fill_capped_overlap
 
@@ -2572,14 +2594,32 @@ contains
    ! DNCCAPOP, so this is well defined.                                  !
    !--------------------------------------------------------------------!
    subroutine dnc_report_cap_electrons(io)
-      use quick_divcon_module, only: np, nbasisdc, PDCSub, SMatrixDCSub
+      use quick_divcon_module, only: np, nbasisdc, PDCSub, SMatrixDCSub, &
+                                     mpi_dc_fragn, mpi_dc_frag
+      use quick_mpi_module, only: master
+#if defined(MPIV)
+      use mpi
+      use quick_mpi_module, only: bMPI, quick_comm, quick_comm_rank
+#endif
       implicit none
       integer, intent(in) :: io
 
       integer :: itt, i, j, n, nr, ncap, ncapfn_tot
       double precision :: pcap, ptot, pmin, pmax, perat_min, perat_max
+      ! PDCSub and SMatrixDCSub are allocated per rank, so each rank can only
+      ! see its own fragments' caps. The sum and the ranges are combined below;
+      ! the caller reaches this routine on every rank for that reason.
+      integer :: myrank, ifrag
+#if defined(MPIV)
+      integer :: ierror
+#endif
 
       if (.not.allocated(ndcbas) .or. .not.allocated(dnc_cap_n)) return
+
+      myrank = 0
+#if defined(MPIV)
+      if (bMPI) myrank = quick_comm_rank
+#endif
 
       ptot = 0.0d0
       pmin = huge(1.0d0)
@@ -2588,7 +2628,13 @@ contains
       perat_max = -huge(1.0d0)
       ncapfn_tot = 0
 
+#if defined(MPIV)
+      do ifrag = 1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
       do itt = 1, np
+         ifrag = itt
+#endif
          n  = ndcbas(itt)
          nr = nbasisdc(itt)
          ncap = dnc_cap_n(itt)
@@ -2597,7 +2643,7 @@ contains
          pcap = 0.0d0
          do i = nr+1, n
             do j = 1, n
-               pcap = pcap + PDCSub(i,j,itt)*SMatrixDCSub(i,j,itt)
+               pcap = pcap + PDCSub(i,j,ifrag)*SMatrixDCSub(i,j,ifrag)
             enddo
          enddo
 
@@ -2609,6 +2655,29 @@ contains
          ncapfn_tot = ncapfn_tot + ncap
       enddo
 
+#if defined(MPIV)
+      ! A rank that owns no capped fragment still holds the huge/-huge
+      ! initialisers, which are the identities of MIN and MAX, so it drops out
+      ! of the ranges on its own. Unconditional, not under "if (ncapfn_tot >
+      ! 0)": that test is rank-local, and skipping the collectives on the ranks
+      ! that fail it would hang the ones that pass.
+      if (bMPI) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, ptot, 1, mpi_double_precision, MPI_SUM, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, ncapfn_tot, 1, mpi_integer, MPI_SUM, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, pmin, 1, mpi_double_precision, MPI_MIN, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, pmax, 1, mpi_double_precision, MPI_MAX, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, perat_min, 1, mpi_double_precision, MPI_MIN, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, perat_max, 1, mpi_double_precision, MPI_MAX, &
+                            quick_comm, IERROR)
+      endif
+#endif
+
+      if (.not.master) return
       if (ncapfn_tot .le. 0) return
 
       write(io,'(a)')
@@ -2649,7 +2718,13 @@ contains
    !     terminate.                                                     !
    !--------------------------------------------------------------------!
    subroutine dnc_check_frag_overlap(io, ierr)
-      use quick_divcon_module, only: np, nbasisdc, SMatrixDCSub
+      use quick_divcon_module, only: np, nbasisdc, SMatrixDCSub, &
+                                     mpi_dc_fragn, mpi_dc_frag
+      use quick_mpi_module, only: master
+#if defined(MPIV)
+      use mpi
+      use quick_mpi_module, only: bMPI, quick_comm, quick_comm_rank
+#endif
       implicit none
       integer, intent(in) :: io
       integer, intent(inout) :: ierr
@@ -2658,11 +2733,24 @@ contains
       double precision, allocatable :: sfrag(:,:), work(:,:), evec(:,:), eval(:)
       double precision :: dev, devmax, capmax
       double precision :: emin, emin_un, emin_all, emin_un_all
+      ! Walks this rank's own fragments, because SMatrixDCSub -- the array the
+      ! check compares against -- is allocated per rank. The tallies are
+      ! combined below before anything is printed or tested.
+      integer :: myrank, ifrag
+#if defined(MPIV)
+      integer :: ierror
+      double precision :: ebuf_in(2), ebuf_out(2)
+#endif
 
       if (.not.allocated(ndcbas) .or. .not.allocated(dnc_sub_nat)) then
          ierr = 59
          return
       endif
+
+      myrank = 0
+#if defined(MPIV)
+      if (bMPI) myrank = quick_comm_rank
+#endif
 
       devmax = 0.0d0
       capmax = 0.0d0
@@ -2671,7 +2759,13 @@ contains
       nworst = 0
       nworst_un = 0
 
+#if defined(MPIV)
+      do ifrag = 1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
       do itt = 1, np
+         ifrag = itt
+#endif
 
          n = ndcbas(itt)
          nr = nbasisdc(itt)
@@ -2692,7 +2786,7 @@ contains
          ! 1. real block against the uncapped per-fragment overlap
          do i = 1, nr
             do j = 1, nr
-               dev = abs(sfrag(i,j) - SMatrixDCSub(i,j,itt))
+               dev = abs(sfrag(i,j) - SMatrixDCSub(i,j,ifrag))
                devmax = max(devmax, dev)
             enddo
          enddo
@@ -2723,6 +2817,41 @@ contains
 
          deallocate(sfrag, work, evec, eval)
       enddo
+
+#if defined(MPIV)
+      ! devmax and emin_all decide ierr below, so they have to be combined
+      ! BEFORE the test and on every rank: a gate evaluated against one rank's
+      ! share would let that rank return an error while the others walked on
+      ! into DivideX, which under MPI is a hang rather than a diagnostic.
+      if (bMPI) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, devmax, 1, mpi_double_precision, MPI_MAX, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, capmax, 1, mpi_double_precision, MPI_MAX, &
+                            quick_comm, IERROR)
+         ! Eigenvalue and the fragment it came from travel together, or the
+         ! fragment number printed belongs to a different rank's minimum.
+         ebuf_in(1) = emin_all
+         ebuf_in(2) = dble(nworst)
+         call MPI_ALLREDUCE(ebuf_in, ebuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MINLOC, &
+                            quick_comm, IERROR)
+         emin_all = ebuf_out(1)
+         nworst   = nint(ebuf_out(2))
+
+         ebuf_in(1) = emin_un_all
+         ebuf_in(2) = dble(nworst_un)
+         call MPI_ALLREDUCE(ebuf_in, ebuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MINLOC, &
+                            quick_comm, IERROR)
+         emin_un_all = ebuf_out(1)
+         nworst_un   = nint(ebuf_out(2))
+      endif
+#endif
+
+      ! Non-master ranks still have to reach the same verdict, because the
+      ! caller returns on ierr collectively. They just do not print it.
+      if (.not.master) then
+         if (devmax .gt. 1.0d-12 .or. emin_all .le. 0.0d0) ierr = 59
+         return
+      endif
 
       write(io,'(a)')
       write(io,'(" ======= DnC CAPPED FRAGMENT OVERLAP (step 3) =======")')

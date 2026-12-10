@@ -1110,7 +1110,7 @@ subroutine inidivcon(natomsaved)
   allocate(dclogic(np,ndcmax,ndcmax))
 
 !  allocate(Odcsub(NNmax,NNmax,np))
-  allocate(Onedcsub(NNmax,NNmax,np))
+!  allocate(Onedcsub(NNmax,NNmax,np))
 !  allocate(Pdcsub(NNmax,NNmax,np))
 !  allocate(Pdcsubtran(NNmax,NNmax,np))
 !  allocate(Xdcsub(NNmax,NNmax,np))
@@ -1286,6 +1286,7 @@ subroutine inidivcon(natomsaved)
    allocate(Xdcsub(NNmax,NNmax,nfrags))
    allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
    allocate(evaldcsub(NNmax,nfrags))
+   allocate(Onedcsub(NNmax,NNmax,nfrags))
 
    ! Zero the per-fragment density. The plain path overwrites every element it
    ! ever reads before reading it, so this changes nothing there. Under
@@ -1333,13 +1334,13 @@ subroutine inidivcon(natomsaved)
          write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
          call quick_exit(iOutFile,1)
       endif
-      if (quick_method%mmembed .and. quick_method%mmscope .eq. 1) then
-         call PrtErr(iOutFile,'MMEMBED/MMSUBSYS is not supported with distributed divide and conquer under MPI.')
-         write(iOutfile,'("          mm_embed_build_operators fills ODCSub for every subsystem,")')
-         write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
-         write(iOutfile,'("          Run MMEMBED on a single MPI rank until that loop is distributed.")')
-         call quick_exit(iOutFile,1)
-      endif
+!      if (quick_method%mmembed .and. quick_method%mmscope .eq. 1) then
+!         call PrtErr(iOutFile,'MMEMBED/MMSUBSYS is not supported with distributed divide and conquer under MPI.')
+!         write(iOutfile,'("          mm_embed_build_operators fills ODCSub for every subsystem,")')
+!         write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
+!         write(iOutfile,'("          Run MMEMBED on a single MPI rank until that loop is distributed.")')
+!         call quick_exit(iOutFile,1)
+!      endif
       if (quick_method%unrst) then
          call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
          write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
@@ -1383,10 +1384,36 @@ subroutine inidivcon(natomsaved)
   ! than in gpu_upload_fragmap_ because quick_method%DFT is unambiguous at
   ! this point, whereas gpu_sim.method depends on gpu_upload_method having
   ! run first. Lift this once the XC driver learns the compact layout.
+  !
+  ! MMEMBED/MMSUBSYS is excluded for a different reason than DFT, and it is a
+  ! correctness exclusion rather than a capability one. Every part of this
+  ! apparatus -- the basis/fragment map, the compact O buffer, the kernel's
+  ! redirected Fock writes -- exists to produce the global operator that
+  ! Odivided then slices into ODCSub. MMSUBSYS does not slice a global
+  ! operator: it builds each fragment's operator on its own on the host
+  ! (mm_embed_operator.f90) and skips Odivided altogether, because once each
+  ! fragment has its own QM region the same basis pair carries a different
+  ! value in different fragments and no single matrix can hold them all. So
+  ! nothing downstream ever reads the compact buffer on this path, while
+  ! compact mode still NULLs gpu_calculated->o and gpu_sim.o by design, leaving
+  ! a null device pointer armed for whichever O write site was not converted.
+  ! That is what an MMSUBSYS GPU run hits in dnc_scf_operator.f90's two-electron
+  ! window; the matching guard on the call itself is there.
+  ! Cleared on every entry, so that it is the outcome for THIS geometry and
+  ! not a value left over from a previous one. The block below sets it from
+  ! gpu_get_use_compact_o when it runs; when the gate rejects the job it must
+  ! read false, because GPUFragOffset and GPUCompactOBuf are then left
+  ! unallocated and dnc_scf_operator.f90 keys its gather on this flag alone.
+  ! A sticky true from an earlier call (an MFCC phase ends in
+  ! gpu_cleanup_fragment, which turns the DEVICE flag off and frees oCompact
+  ! without this one knowing) would hand those unallocated arrays to C.
+  GPUUseCompactO = .false.
+
   if (quick_method%DivCon .and. quick_method%densdiis .and. &
       .not.quick_method%dcmp2only .and. .not.quick_method%MP2 .and. &
       .not.quick_method%grad .and. .not.quick_method%opt .and. &
-      .not.quick_method%freq .and. .not.quick_method%DFT) then
+      .not.quick_method%freq .and. .not.quick_method%DFT .and. &
+      .not.(quick_method%mmembed .and. quick_method%mmscope .eq. 1)) then
      call BuildBasisFragMap
      if (master) then
         write(iOutfile,'(a)')
@@ -1549,13 +1576,28 @@ end subroutine inidivcon
 !
 
 subroutine Onedivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, OneDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, OneDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+  use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+  integer :: ifrag, myrank
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1565,7 +1607,7 @@ subroutine Onedivided
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
                  Onedcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,i) &
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%oneElecO(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1

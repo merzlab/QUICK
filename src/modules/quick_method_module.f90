@@ -1474,6 +1474,20 @@ module quick_method_module
                 self%mmembed = .false.
             endif
 
+            ! MMSUBSYS builds every fragment's two-electron operator through the
+            ! HOST driver (getCshellEriDC, src/dnc/mm_embed_operator.f90), which
+            ! reads the dense Apri/Kpri/Ppri/Xcoeff tables. GPUONTHEFLY skips
+            ! allocating those four entirely (quick_basis_module.f90's
+            ! gpu_eri_onthefly gate) on the grounds that a GPU DnC job dispatches
+            ! to gpu_get_cshell_eri and never reads them -- which is true of every
+            ! path except this one. Combining the two hands unallocated arrays to
+            ! the integral code, so refuse it here rather than segfault there.
+            if (self%mmembed .and. self%mmscope .eq. 1 .and. self%gpuOnTheFly) then
+                call PrtWrn(io,"GPUONTHEFLY CANNOT BE COMBINED WITH MMSUBSYS; THE PER-FRAGMENT &
+                               &OPERATOR USES THE HOST INTEGRAL TABLES THAT IT SKIPS. GPUONTHEFLY IS IGNORED")
+                self%gpuOnTheFly = .false.
+            endif
+
             if (self%dncfrag .and. .not.self%DivCon) then
                 call PrtWrn(io,"DNCFRAG ONLY APPLIES TO DIVIDE AND CONQUER AND IS IGNORED WITHOUT THE DIVCON KEYWORD")
                 self%dncfrag = .false.

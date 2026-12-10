@@ -1006,10 +1006,11 @@ endif
          diisdone=.true.
          quick_method%scf_conv=.true.
 
-         ! Route (a) step 4b: how many electrons the caps ended up holding.
-         ! Reported at convergence because that is the only point at which
-         ! the number means anything.
-         if (quick_method%dnccapop) call dnc_report_cap_electrons(iOutFile)
+         ! Route (a) step 4b's cap population used to be reported here. It moved
+         ! below, past the diisdone broadcast: PDCSub and SMatrixDCSub are
+         ! allocated per rank, so the total is a sum over all of them and the
+         ! routine is collective -- which it cannot be from inside this
+         ! master-only block.
 
 !         if (quick_method%QCint) then
 !            do itt=1, np
@@ -1033,10 +1034,6 @@ endif
          write (ioutfile,'(" PERFORM FINAL NO INTERPOLATION ITERATION")')
          diisdone=.true.
          quick_method%scf_conv=.false.
-         ! Reported here too: if the capped SCF does not converge, the cap
-         ! population is the first thing to look at, so it must not be the
-         ! one number that a failure to converge hides.
-         if (quick_method%dnccapop) call dnc_report_cap_electrons(iOutFile)
       endif
 
       if((tmp .ne. quick_method%integralCutoff).and. .not.diisdone) then
@@ -1067,6 +1064,19 @@ endif
       call MPI_BARRIER(quick_comm,quick_mpi_error)
    endif
 #endif
+
+   ! Route (a) step 4b: how many electrons the caps ended up holding. Reported
+   ! on the last cycle, whichever way the loop ends -- at convergence because
+   ! that is the only point at which the number means anything, and on a
+   ! failure to converge because then it is the first thing to look at, so it
+   ! must not be the one number a failure hides.
+   !
+   ! Outside if(master) and after diisdone has been broadcast, because PDCSub
+   ! and SMatrixDCSub are allocated per rank: the cap population is a sum over
+   ! every rank's fragments, so the routine is collective. This single site
+   ! replaces the two inside the master-only block above, which between them
+   ! covered exactly the same two exits.
+   if (diisdone .and. quick_method%dnccapop) call dnc_report_cap_electrons(iOutFile)
 
    if (quick_method%debug)  call debug_SCF(jscf)
   enddo

@@ -59,13 +59,19 @@ subroutine mm_embed_hcore_delta(io, ierr)
    use quick_molspec_module, only: quick_molspec, natom
    use quick_basis_module, only: quick_basis, nbasis, jshell
    use quick_calculated_module, only: quick_qm_struct
-   use quick_divcon_module, only: np, dcsub, dcsubn, OneDCSub
+   use quick_divcon_module, only: np, dcsub, dcsubn, OneDCSub, &
+                                  mpi_dc_fragn, mpi_dc_frag
    use quick_method_module, only: quick_method
    use quick_oei_module, only: attrashell
    use quick_mm_embed_module, only: mm_atom_chg, mm_embed_ready, &
                                     mm_embed_qm_mask, mm_qm_mask, &
                                     mm_embed_annihilate
    use quick_timer_module, only: timer_begin, timer_end
+   use quick_mpi_module, only: bMPI, master
+#if defined(MPIV)
+   use mpi
+   use quick_mpi_module, only: quick_comm, quick_comm_rank
+#endif
    implicit none
 
    integer, intent(in) :: io
@@ -80,10 +86,30 @@ subroutine mm_embed_hcore_delta(io, ierr)
    ! MMANNIH diagnostic tallies, reported once at the end.
    integer :: nkill, nkill_min, nkill_max, nkill_tot
    double precision :: qmoved, qmoved_absmax
+   ! This routine is the ONLY writer of OneDCSub on the MMEMBED path (Onedivided,
+   ! the other one, is never called), and OneDCSub is now allocated per rank as
+   ! (NNmax,NNmax,mpi_dc_fragn(rank)) rather than (NNmax,NNmax,np). So the loop
+   ! below has to walk this rank's own share and store into the LOCAL slot,
+   ! exactly like Odivided and the diagonalization loop in electdiisdc, and the
+   ! routine has to run on every rank instead of only on master -- otherwise
+   ! every rank but master leaves its whole OneDCSub uninitialised.
+   integer :: myrank, ifrag, nfrag_loc
+#if defined(MPIV)
+   integer :: ierror
+   double precision :: rbuf_in(2), rbuf_out(2)
+#endif
 
    if (.not.quick_method%mmembed) return
 
+   myrank = 0
+   nfrag_loc = np
+#if defined(MPIV)
+   if (bMPI) myrank = quick_comm_rank
+   nfrag_loc = mpi_dc_fragn(myrank)
+#endif
+
    if (.not.mm_embed_ready) then
+      if (master) &
       write(io,'(" MMEMBED: mm_embed_hcore_delta called before the charge file was read.")')
       ierr = 52
       return
@@ -141,7 +167,13 @@ subroutine mm_embed_hcore_delta(io, ierr)
       qdiff_max = max(qdiff_max, abs(mm_atom_chg(i) - chgsave(i)))
    enddo
 
+#if defined(MPIV)
+   do ifrag = 1, nfrag_loc
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
    do itt = 1, np
+      ifrag = itt
+#endif
 
       ! Mark the fragment's QM region, then swap in MM charges outside it.
       ! Nuclear charges inside the bond-completed QM region, MM charges
@@ -213,7 +245,7 @@ subroutine mm_embed_hcore_delta(io, ierr)
       ! (inidivcon.f90:907) as the per-fragment one-electron matrix, and dead
       ! since Onedivided's only call was commented out, so this costs no new
       ! memory.
-      call mm_embed_store_hcore(itt, href, quick_qm_struct%o)
+      call mm_embed_store_hcore(itt, ifrag, href, quick_qm_struct%o)
 
       if (dmax .le. 0.0d0) nexact = nexact + 1
       if (dfrob .gt. dfrob_max) then
@@ -228,6 +260,59 @@ subroutine mm_embed_hcore_delta(io, ierr)
    quick_qm_struct%o = osave
    call cpu_time(t1)
 
+#if defined(MPIV)
+   ! Every tally below was accumulated over this rank's fragments only. They
+   ! have to be combined before they are printed -- and dmax_all in particular
+   ! before it is TESTED, because the q=Z gate further down sets ierr from it:
+   ! leaving it rank-local would let one rank raise the error and the others
+   ! carry on, which under MPI is a hang rather than an error message.
+   if (bMPI) then
+      call MPI_ALLREDUCE(MPI_IN_PLACE, dmax_all, 1, mpi_double_precision, MPI_MAX, &
+                         quick_comm, IERROR)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, nexact, 1, mpi_integer, MPI_SUM, &
+                         quick_comm, IERROR)
+      ! The worst fragment and its norm travel together, or the number printed
+      ! would be one rank's maximum next to another rank's fragment number.
+      rbuf_in(1) = dfrob_max
+      rbuf_in(2) = dble(itt_worst)
+      call MPI_ALLREDUCE(rbuf_in, rbuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MAXLOC, &
+                         quick_comm, IERROR)
+      dfrob_max = rbuf_out(1)
+      itt_worst = nint(rbuf_out(2))
+!      if (quick_method%mmannih .gt. 0) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, nkill_tot, 1, mpi_integer, MPI_SUM, &
+                            quick_comm, IERROR)
+         ! A rank with no fragments still holds the huge(1)/0 initialisers,
+         ! which are the identities of MIN and MAX, so it contributes nothing.
+         call MPI_ALLREDUCE(MPI_IN_PLACE, nkill_min, 1, mpi_integer, MPI_MIN, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, nkill_max, 1, mpi_integer, MPI_MAX, &
+                            quick_comm, IERROR)
+         call MPI_ALLREDUCE(MPI_IN_PLACE, qmoved_absmax, 1, mpi_double_precision, &
+                            MPI_MAX, quick_comm, IERROR)
+!      endif
+      ! The measured cost is now a per-rank elapsed time over a per-rank share
+      ! of the passes. Report the slowest rank, since that is what the caller
+      ! actually waited for. Reduce the ELAPSED time, not t1: cpu_time's origin
+      ! is not comparable between ranks, so a max over t1 would be meaningless.
+      rbuf_in(1) = t1 - t0
+      call MPI_ALLREDUCE(rbuf_in(1), rbuf_out(1), 1, mpi_double_precision, MPI_MAX, &
+                         quick_comm, IERROR)
+      t1 = t0 + rbuf_out(1)
+   endif
+#endif
+
+   ! Printing is master's alone: the tallies above are identical on every rank
+   ! after the reduction, so letting all of them write would repeat the whole
+   ! block once per rank into the same unit.
+   if (.not.master) then
+      ! The gate still has to be evaluated everywhere, because it sets ierr and
+      ! the caller aborts on it collectively.
+      if (qdiff_max .le. 0.0d0 .and. dmax_all .gt. 0.0d0) ierr = 52
+      deallocate(osave, chgsave, href, inqm, qfrag)
+      return
+   endif
+
    write(io,'(a)')
    write(io,'(" ======= MM EMBEDDING: per-fragment Hcore (measured only) =======")')
    write(io,'("  fragments                        = ",i0)') np
@@ -236,9 +321,12 @@ subroutine mm_embed_hcore_delta(io, ierr)
    write(io,'("  largest block Frobenius |dH_k|   = ",es16.8," (fragment ",i0,")")') &
       dfrob_max, itt_worst
    write(io,'("  fragments with dH_k identically 0 = ",i0," of ",i0)') nexact, np
+   ! Slowest rank's elapsed time; the pass count is the np fragment passes
+   ! spread over the ranks plus the reference pass, which every rank repeats
+   ! because it is the baseline all of its own fragments are measured against.
    write(io,'("  cost of this measurement          = ",f10.2," s (",i0, &
-      &" full attraction passes)")') t1-t0, np+1
-   write(io,'("  per-fragment dH_k stored in OneDCSub")')
+      &" full attraction passes, slowest rank)")') t1-t0, nfrag_loc+1
+   write(io,'("  per-fragment dH_k stored in OneDCSub, local slot 1..",i0)') nfrag_loc
    if (quick_method%mmannih .gt. 0) then
       if (quick_method%mmredist) then
          write(io,'("  MMANNIH = ",i0," shell(s), REDISTRIBUTED (RC, total charge conserved)")') &
@@ -332,12 +420,17 @@ end subroutine mm_embed_block_norm
 ! the local indices line up with ODCSub, PDCSub and the per-fragment   !
 ! diagonalization.                                                     !
 !---------------------------------------------------------------------!
-subroutine mm_embed_store_hcore(itt, vref, vfrag)
+! itt is the GLOBAL subsystem number, which is what dcsub/dcsubn are indexed
+! by; ifrag is this rank's LOCAL slot for it, which is what OneDCSub is indexed
+! by now that it is allocated per rank. The two differ on every rank once the
+! fragments are distributed, so they are passed separately rather than one
+! being derived from the other.
+subroutine mm_embed_store_hcore(itt, ifrag, vref, vfrag)
    use quick_basis_module, only: quick_basis, nbasis
    use quick_divcon_module, only: dcsub, dcsubn, OneDCSub
    implicit none
 
-   integer, intent(in) :: itt
+   integer, intent(in) :: itt, ifrag
    double precision, intent(in) :: vref(nbasis,nbasis), vfrag(nbasis,nbasis)
 
    integer :: jxiao, j, itemp, jxiao2, j2, jtemp, kstart1, kstart2
@@ -351,7 +444,7 @@ subroutine mm_embed_store_hcore(itt, vref, vfrag)
             j2 = dcsub(itt,jxiao2)
             do jtemp = quick_basis%first_basis_function(j2), quick_basis%last_basis_function(j2)
                OneDCSub( kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                             kstart2+jtemp-quick_basis%first_basis_function(j2)+1,itt) &
+                             kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                   = vfrag(itemp,jtemp) - vref(itemp,jtemp)
             enddo
             kstart2 = kstart2 + quick_basis%last_basis_function(j2) &
