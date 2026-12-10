@@ -53,14 +53,6 @@ subroutine inidivcon(natomsaved)
   use quick_files_module, only: iOutFile, iPDBFile, PDBFileName, &
                                  iFragPreFile, iFragPostFile, fragPreFileName, fragPostFileName, &
                                  iMmChgFile, mmChgFileName
-  use quick_mm_embed_module, only: mm_embed_read, mm_embed_alloc_scratch, mm_embed_report, &
-                                   mm_embed_check_order, mm_embed_build_bonds, &
-                                   dnc_build_caps, dnc_build_cap_basis_map, &
-                                   dnc_build_submols, dnc_check_frag_basis, &
-                                   dnc_cap_in_operator, dnc_cap_z, &
-                                   mm_bond_count, mm_bond_at, &
-                                   mm_embed_build_pairmap, mm_pair_active, &
-                                   mm_embed_build_distmap, mm_dist_active
   use quick_mfcc_module, only: Ftmp, linetmp
   use quick_mpi_module, only: master
 #if defined(MPIV)
@@ -75,10 +67,6 @@ subroutine inidivcon(natomsaved)
   double precision :: dis, rmin
   integer :: i, icc, ii, iiii, io, itemp, itt, j, j2, jblockatom, jj, jnum, &
              jtemp, jtt, jtt2, k1, k2, kk, nntemp, iblockatom
-
-  integer :: mmierr                           ! MMEMBED charge-file/partition status
-  integer :: mmnadd, mmbefore                 ! MMEMBED bond-completion bookkeeping
-  logical, allocatable :: mmgrow(:)           ! MMEMBED subsystem membership scratch
 
   double precision rbuffer1,rbuffer2
   ! Dual buffer (DNCRB2 > DNCRB): dcbuffer1 is the inner buffer, the only one
@@ -839,147 +827,17 @@ subroutine inidivcon(natomsaved)
            write(iOutfile,'(a)')
            call flush(iOutfile)
         endif
-        ! Split each buffer into inner (in the parked inner subsystem) and
-        ! outer. Without DNCRB2 the inner subsystem is the whole subsystem, so
-        ! dcbuffer2 comes out empty and dcbuffer1 is dcsub minus the core.
-        allocate(ininner(natomt))
-        ininner = .false.
         do i=1,np
-           do j=1,dcbuffer2n(i)
-              ininner(dcbuffer2(i,j)) = .true.
-           enddo
-           dcbuffer1n(i)=0
-           dcbuffer2n(i)=0
+           dcbuffer1n(i)=dcsubn(i)-dccoren(i) ! nbuffer=nsub-ndccore
+           tempinteger=0
            do j=1,dcsubn(i)
               if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle ! that atom belongs to core, so cycle
-              if (ininner(dcsub(i,j))) then
-                 dcbuffer1n(i)=dcbuffer1n(i)+1
-                 dcbuffer1(i,dcbuffer1n(i))=dcsub(i,j)
-              else
-                 dcbuffer2n(i)=dcbuffer2n(i)+1
-                 dcbuffer2(i,dcbuffer2n(i))=dcsub(i,j)
-              endif
+              tempinteger=tempinteger+1
+              dcbuffer1(i,tempinteger)=dcsub(i,j)
            enddo
-           ininner = .false.
         enddo
-        deallocate(ininner)
 
      endif divcon_elimination
-
-     !-----------------------------------------------------------------!
-     ! MMEMBED: bond-complete every subsystem.
-     !
-     ! The MM-embedded method truncates the two-electron term at the
-     ! subsystem boundary, which silently cuts any covalent bond that
-     ! boundary crosses and discards the Coulomb and exchange of that
-     ! bond's shared density. Measured cost on glycine hexamer: 20-40
-     ! kcal/mol per cut bond, the energy of a broken bond.
-     !
-     ! Extending the subsystem by one covalent shell closes every cut
-     ! bond. It has to be the SUBSYSTEM and not merely the integral
-     ! screen: widening only the screen leaves atoms that are quantum for
-     ! the integrals but absent from the energy sum, which then collect
-     ! their full nuclear attraction and only half their electron
-     ! repulsion -- that was measured at 10-14x worse than doing nothing.
-     !
-     ! Placed here, after elimination and before nbasisdc, nelecdcsub,
-     ! dcoverlap, dclogic and the operator sizing, so every one of those
-     ! is built from the completed lists and nothing downstream needs to
-     ! know. Gated on BONDCOMPLETE, which MMEMBED implies but which plain
-     ! divide and conquer can also request -- that is what allows a
-     ! like-for-like reference with the same partition.
-     !-----------------------------------------------------------------!
-     ! The bond lists themselves are needed by two independent features, so
-     ! they are built for either: BONDCOMPLETE grows the subsystems with them,
-     ! and the MMANNIH diagnostic walks them outward from the QM region to find
-     ! the boundary charges to delete. Built once, here, because mm_embed_free
-     ! deliberately does not release them.
-     if (quick_method%bondcomplete .or. quick_method%mmannih .gt. 0 .or. &
-         quick_method%dnccap .or. quick_method%mmcomp) then
-        ! mm_embed_build_bonds takes ierr as intent(inout) and writes it only
-        ! on failure, so it must start at zero.
-        mmierr = 0
-        call mm_embed_build_bonds(iOutFile, mmierr)
-        if (mmierr /= 0) then
-           call PrtErr(iOutFile,'Could not build the MM embedding covalent bond lists.')
-           call quick_exit(iOutFile,1)
-        endif
-     endif
-
-     if (quick_method%bondcomplete) then
-        allocate(mmgrow(natomt))
-        mmnadd = 0
-        do i=1,np
-           mmgrow = .false.
-           do j=1,dcsubn(i)
-              mmgrow(dcsub(i,j)) = .true.
-           enddo
-           ! Walk the original list, not the growing mask, so exactly one
-           ! covalent shell is added rather than a cascade.
-           mmbefore = dcsubn(i)
-           do j=1,mmbefore
-              iblockatom = dcsub(i,j)
-              do k1=1,mm_bond_count(iblockatom)
-                 jtemp = mm_bond_at(iblockatom,k1)
-                 if (.not.mmgrow(jtemp)) then
-                    mmgrow(jtemp) = .true.
-                    dcsubn(i) = dcsubn(i) + 1
-                    dcsub(i,dcsubn(i)) = jtemp
-                 endif
-              enddo
-           enddo
-           mmnadd = mmnadd + dcsubn(i) - mmbefore
-           ! Keep dcsub sorted, as the elimination step leaves it: the
-           ! Kstart walks in divideS, Odivided and GatherCompactO all define
-           ! a fragment's local numbering by this order.
-           do j=1,dcsubn(i)
-              temp1d(j) = dcsub(i,j)
-           enddo
-           call iOrder(dcsubn(i),temp1d)
-           do j=1,dcsubn(i)
-              dcsub(i,j) = temp1d(j)
-           enddo
-           ! buffer1 is dcsub minus the core, so it has to be rebuilt. With a
-           ! dual buffer the added atoms lie beyond the outer shell, so the
-           ! inner buffer is unchanged and only the outer one is rebuilt.
-           if (dualbuf) then
-              dcbuffer2n(i) = 0
-              do j=1,dcsubn(i)
-                 if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle
-                 if(Any(dcbuffer1(i,1:dcbuffer1n(i)).eq.dcsub(i,j))) cycle
-                 dcbuffer2n(i) = dcbuffer2n(i) + 1
-                 dcbuffer2(i,dcbuffer2n(i)) = dcsub(i,j)
-              enddo
-              cycle
-           endif
-           dcbuffer1n(i) = dcsubn(i) - dccoren(i)
-           tempinteger = 0
-           do j=1,dcsubn(i)
-              if(Any(dccore(i,1:dccoren(i)).eq.dcsub(i,j))) cycle
-              tempinteger = tempinteger + 1
-              dcbuffer1(i,tempinteger) = dcsub(i,j)
-           enddo
-        enddo
-        deallocate(mmgrow)
-        write(iOutfile,'(" MMEMBED: subsystems bond-completed, ",i0, &
-           &" atom(s) added across ",i0," fragments (mean ",f6.2,")")') &
-           mmnadd, np, dble(mmnadd)/dble(max(np,1))
-        call flush(iOutfile)
-     endif
-
-     ! DNCCAP: cap every bond that crosses a subsystem boundary. Placed here
-     ! because dcsub is final -- elimination has run and BONDCOMPLETE, if it
-     ! was asked for, has already grown the subsystems, so the crossings being
-     ! capped are the ones the method will actually cut.
-     if (quick_method%dnccap) then
-        mmierr = 0
-        call dnc_build_caps(iOutFile, mmierr)
-        if (mmierr /= 0) then
-           call PrtErr(iOutFile,'Could not build the DnC subsystem cap geometry.')
-           call quick_exit(iOutFile,1)
-        endif
-        call flush(iOutFile)
-     endif
 
      !-----------------------------------------------------------------!
      ! Now we finish the elimination step, and calculate elec number and basis set number of frags
@@ -997,54 +855,6 @@ subroutine inidivcon(natomsaved)
      NNmax=0
      do i=1,np
         NNmax=max(NNmax,nbasisdc(i))
-     enddo
-
-     ! DNCCAP step 2: build the extended per-fragment index space and let it
-     ! raise NNmax, so the per-fragment arrays allocated below are big enough
-     ! for the cap block. Placed here because nbasisdc and NNmax have just
-     ! been computed from the final partition and the allocations have not
-     ! happened yet.
-     if (quick_method%dnccap) then
-        ! Route (a) step 4b switch. Mirrored into the module from the keyword
-        ! here, once, so the operator build has one flag to read and does not
-        ! have to reach for quick_method in the inner loop.
-        dnc_cap_in_operator = quick_method%dnccapop
-        dnc_cap_z           = quick_method%dnccapz
-        if (quick_method%dnccapz .ne. 1.0d0) &
-           write(iOutFile,'(" DNCCAP: cap nuclear charge set to ",f10.6, &
-              &" (1.0 is a real hydrogen; 0.0 is a ghost atom)")') quick_method%dnccapz
-        mmierr = 0
-        call dnc_build_cap_basis_map(iOutFile, mmierr)
-        if (mmierr /= 0) then
-           call PrtErr(iOutFile,'Could not build the DnC cap basis index space.')
-           call quick_exit(iOutFile,1)
-        endif
-        mmierr = 0
-        call dnc_build_submols(iOutFile, mmierr)
-        if (mmierr /= 0) then
-           call PrtErr(iOutFile,'Could not build the DnC capped sub-molecule atom lists.')
-           call quick_exit(iOutFile,1)
-        endif
-        ! DNCCAP step 2c: build each fragment's own basis over its capped
-        ! sub-molecule and check it against the global basis. Done here, once,
-        ! rather than inside the SCF loop, and the global basis is restored
-        ! before this returns -- so a failure is caught before any fragment
-        ! operator is built on a wrong basis.
-        mmierr = 0
-        call dnc_check_frag_basis(iOutFile, mmierr)
-        if (mmierr /= 0) then
-           call PrtErr(iOutFile,'The DnC per-fragment basis failed its check against the global basis.')
-           call quick_exit(iOutFile,1)
-        endif
-        call flush(iOutFile)
-     endif
-
-     ! Max atoms in any one fragment's dcsub, now that elimination has settled
-     ! and dcsubn holds its final values -- sizes dclogic (below) to exactly
-     ! what the largest surviving fragment needs instead of guessing a cap.
-     ndcmax=0
-     do i=1,np
-        ndcmax=max(ndcmax,dcsubn(i))
      enddo
 
      !-----------------------------------------------------------------!
@@ -1320,7 +1130,6 @@ subroutine inidivcon(natomsaved)
    ! converted and still walk them with "do itt = 1, np":
    !
    !   calmp2divcon.f90:71,394-419   COdcsub(:,:,itt), eValDCSub(:,itt)
-   !   mm_embed_operator.f90:92,200  ODCSub(li,lj,itt)
    !
    ! With nfrags < np that reads and writes past the end of the allocation.
    ! Fortran does not check, so the symptom is corrupted memory or a quietly
@@ -1335,13 +1144,6 @@ subroutine inidivcon(natomsaved)
          write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
          call quick_exit(iOutFile,1)
       endif
-!      if (quick_method%mmembed .and. quick_method%mmscope .eq. 1) then
-!         call PrtErr(iOutFile,'MMEMBED/MMSUBSYS is not supported with distributed divide and conquer under MPI.')
-!         write(iOutfile,'("          mm_embed_build_operators fills ODCSub for every subsystem,")')
-!         write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
-!         write(iOutfile,'("          Run MMEMBED on a single MPI rank until that loop is distributed.")')
-!         call quick_exit(iOutFile,1)
-!      endif
       if (quick_method%unrst) then
          call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
          write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
@@ -1386,31 +1188,6 @@ subroutine inidivcon(natomsaved)
   ! than in gpu_upload_fragmap_ because quick_method%DFT is unambiguous at
   ! this point, whereas gpu_sim.method depends on gpu_upload_method having
   ! run first. Lift this once the XC driver learns the compact layout.
-  !
-  ! MMEMBED/MMSUBSYS is excluded for a different reason than DFT, and it is a
-  ! correctness exclusion rather than a capability one. Every part of this
-  ! apparatus -- the basis/fragment map, the compact O buffer, the kernel's
-  ! redirected Fock writes -- exists to produce the global operator that
-  ! Odivided then slices into ODCSub. MMSUBSYS does not slice a global
-  ! operator: it builds each fragment's operator on its own on the host
-  ! (mm_embed_operator.f90) and skips Odivided altogether, because once each
-  ! fragment has its own QM region the same basis pair carries a different
-  ! value in different fragments and no single matrix can hold them all. So
-  ! nothing downstream ever reads the compact buffer on this path, while
-  ! compact mode still NULLs gpu_calculated->o and gpu_sim.o by design, leaving
-  ! a null device pointer armed for whichever O write site was not converted.
-  ! That is what an MMSUBSYS GPU run hits in dnc_scf_operator.f90's two-electron
-  ! window; the matching guard on the call itself is there.
-  ! Cleared on every entry, so that it is the outcome for THIS geometry and
-  ! not a value left over from a previous one. The block below sets it from
-  ! gpu_get_use_compact_o when it runs; when the gate rejects the job it must
-  ! read false, because GPUFragOffset and GPUCompactOBuf are then left
-  ! unallocated and dnc_scf_operator.f90 keys its gather on this flag alone.
-  ! A sticky true from an earlier call (an MFCC phase ends in
-  ! gpu_cleanup_fragment, which turns the DEVICE flag off and frees oCompact
-  ! without this one knowing) would hand those unallocated arrays to C.
-  GPUUseCompactO = .false.
-
   if (quick_method%DivCon .and. quick_method%densdiis .and. &
       .not.quick_method%dcmp2only .and. .not.quick_method%MP2 .and. &
       .not.quick_method%grad .and. .not.quick_method%opt .and. &
