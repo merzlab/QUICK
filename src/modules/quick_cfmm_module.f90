@@ -80,6 +80,7 @@ module quick_cfmm_module
    public :: near_ptr, near_list, cfmm_hp_ptr, cfmm_hp_list
    public :: cfmm_ready, cfmm_lmax, cfmm_ws, cfmm_eps, cfmm_sph
    public :: cfmm_setup, cfmm_jfar, cfmm_report_setup, cfmm_pout, cfmm_ksafe, cfmm_near_mask
+   public :: cfmm_groups, cfmm_grp, cfmm_gloc, cfmm_goff, cfmm_gmask, cfmm_nkonly, cfmm_kmask_on, cfmm_kmask_off
 
    ! While cfmm_filter is set the pair-list ERI driver skips far quartets.
    logical, save :: cfmm_filter = .false.
@@ -126,12 +127,68 @@ module quick_cfmm_module
    ! tperm(nfirst(n):nlast(n)); nreff(n) = max over its atoms of
    ! |R_B - C_n| + ext(B). QUICK_CFMM_TREE=0 uses the direct atom sum.
    logical, save :: cfmm_tree = .true.
+   ! Full FMM (CFMM_FMM / QUICK_CFMM_FMM=1): box multipoles are converted
+   ! into local (Taylor) expansions of target boxes (M2L) for box pairs
+   ! found once by a dual walk of the octree, passed down the tree (L2L)
+   ! and read at each atom (L2P). A box pair (T,S) is converted when
+   ! |C_T - C_S| > wsbox (nreff(T) + nreff(S)) and no atom of T has a
+   ! near-list partner in S (so the near field and the exchange safety are
+   ! exactly as in the tree code); otherwise the larger box is opened, and
+   ! two leaves are taken atom by atom (every pair not near is a direct
+   ! term). The far-field cost grows as N instead of N log N.
+   logical, save :: cfmm_fmm = .false.
+
+   ! Near/far per group of shell pairs (CFMM_GROUPS / QUICK_CFMM_GROUPS),
+   ! inside the atom near lists; 0 (default) decides per atom only.
+   ! The pairs of each home atom are grouped, and for a near atom pair
+   ! (A,B) every group pair is near or far on its own:
+   !   2: groups by extent and by distance to the partner atom (~10 per
+   !      atom); far = geometrically far, |R_A - R_B| > ws (gext + gext),
+   !      and no density-pattern block between the atoms of the two
+   !      groups. A far quartet is skipped (its exchange is zero).
+   !   3: groups by extent (~4 per atom); far = geometrically far. A far
+   !      quartet whose exchange part passes the screening is still
+   !      computed, with the two Coulomb density blocks P(I,J), P(K,L)
+   !      zeroed during its digestion (cfmm_kmask_on/off), so it adds
+   !      exchange only; quartets sharing a shell are always near.
+   ! Either way the far field adds, for every far group pair of a near
+   ! atom pair, the group multipoles T(R_AB) Q(group) into the potential
+   ! of the target group. Not used on the GPU (atom mask only).
+   integer, save :: cfmm_groups = 0
+   ! distance factor for group pairs (QUICK_CFMM_GWS): far when |R_A - R_B|
+   ! > gws (gext + gext). Default ws for option 2 (the group exchange
+   ! safety keeps close group pairs near) and 1.5 for option 3, where
+   ! nothing else does: gly6, option 3, far-field element error 2.5e-5 at
+   ! 1.0, 1.3e-8 at 1.5, 4e-9 at 2.0.
+   double precision, save :: cfmm_gws = -1.0d0
+   integer, save :: ngrp = 0
+   integer, allocatable, save :: cfmm_grp(:), cfmm_gloc(:)    ! (npair) group id, index within its atom (0..31)
+   integer, allocatable, save :: agrp_ptr(:)                  ! groups of atom a: agrp_ptr(a) .. agrp_ptr(a+1)-1
+   double precision, allocatable, save :: gext(:)             ! (ngrp)
+   integer, allocatable, save :: ghome(:)                     ! (ngrp) home atom
+   ! gmask(cfmm_goff(g) + k): bit j set when group j of the k-th near atom
+   ! of g's home atom is near group g (k = 1 .. its near-list length)
+   integer(int64), allocatable, save :: cfmm_goff(:)
+   integer, allocatable, save :: cfmm_gmask(:)
+   integer(int64), save :: cfmm_nkonly = 0, ngterm = 0
+   double precision, allocatable, save :: kbuf(:)
+   integer, save :: nm2l = 0
+   integer, allocatable, save :: m2l_t(:), m2l_s(:)
    ! A box is used as a whole only when it is clearly far: distance >
    ! wsbox (ext(A) + nreff(n)). With wsbox = ws the box expansion only
    ! just converges and is much less accurate than the atom terms.
    ! (Ala)40 strand, L = 10, energy vs plain DnC: wsbox 2: -4.1e-5 Ha,
    ! wsbox 3: -2.4e-7 Ha, direct atom sum: -7e-8 Ha.
    double precision, save :: cfmm_wsbox = 3.0d0
+   ! Extent threshold for the box test only (QUICK_CFMM_EPSBOX, default:
+   ! the same as eps). The box radii nreff and the target-atom radius in
+   ! the box test use extents down to epsbox; the near lists (which
+   ! quartets are exact, and the exchange safety) always use eps. A looser
+   ! epsbox lets boxes be taken whole from shorter distances: how fast a
+   ! multipole expansion converges depends on the spread of the charge,
+   ! not on where its Gaussian tail drops below 1e-12.
+   double precision, save :: cfmm_epsbox = -1.0d0
+   double precision, allocatable, save :: extb(:)           ! (natom) extents down to epsbox
    integer, save :: nnode = 0
    integer, allocatable, save :: tperm(:), nfirst(:), nlast(:), nparent(:), nchild(:,:), atom_leaf(:)
    double precision, allocatable, save :: ncent(:,:), nreff(:)
@@ -181,6 +238,7 @@ module quick_cfmm_module
    integer, save :: nsph = 0
    double precision, allocatable, save :: sh(:,:)          ! (nsph, ncomp), block diagonal by order
    double precision, allocatable, save :: ext(:)            ! (natom)
+   double precision, allocatable, save :: pext(:)           ! (npair) extent of each pair about its home atom
 
    ! setup diagnostics
    double precision, save :: s_check = 0.0d0, s_max = 0.0d0
@@ -206,9 +264,9 @@ contains
 
       integer :: p, ii, jj, mu, nu, iao, a, b, c, k, ax, ay
       integer(int64) :: naop, o
-      double precision :: r
+      double precision :: r, rb
       double precision, allocatable :: mtmp(:)
-      integer :: ksafe_i, tree_i, store_i, sph_i, nc_p
+      integer :: ksafe_i, tree_i, store_i, sph_i, nc_p, fmm_i
 
       if (cfmm_ready) return
       call env_int('QUICK_CFMM_L', cfmm_lmax)
@@ -217,12 +275,28 @@ contains
       call env_real('QUICK_CFMM_WS', cfmm_ws)
       call env_real('QUICK_CFMM_EPS', cfmm_eps)
       call env_real('QUICK_CFMM_WSBOX', cfmm_wsbox)
+      call env_real('QUICK_CFMM_EPSBOX', cfmm_epsbox)
+      if (cfmm_epsbox <= 0.0d0) cfmm_epsbox = cfmm_eps
       ksafe_i = 1
       call env_int('QUICK_CFMM_KSAFE', ksafe_i)
       cfmm_ksafe = (ksafe_i /= 0)
       tree_i = 1
       call env_int('QUICK_CFMM_TREE', tree_i)
       cfmm_tree = (tree_i /= 0)
+      fmm_i = 0
+      call env_int('QUICK_CFMM_FMM', fmm_i)
+      if (quick_method%cfmm_fmm >= 0) fmm_i = quick_method%cfmm_fmm
+      cfmm_fmm = (fmm_i /= 0) .and. cfmm_tree
+      cfmm_groups = 0
+      call env_int('QUICK_CFMM_GROUPS', cfmm_groups)
+      if (quick_method%cfmm_groups >= 0) cfmm_groups = quick_method%cfmm_groups
+      if (cfmm_groups /= 2 .and. cfmm_groups /= 3) cfmm_groups = 0
+      call env_real('QUICK_CFMM_GWS', cfmm_gws)
+      if (cfmm_gws <= 0.0d0) cfmm_gws = merge(1.5d0, cfmm_ws, cfmm_groups == 3)
+#if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
+      ! the GPU kernels read the atom near mask only
+      if (quick_method%bGPU) cfmm_groups = 0
+#endif
       store_i = -1
       sph_i = 1
       call env_int('QUICK_CFMM_SPH', sph_i)
@@ -275,8 +349,10 @@ contains
 
       ! extents (and the overlap check) from the moments about the home atom;
       ! the moments themselves are stored, if at all, after the lists below
-      allocate(ext(natom), mtmp(ncomp))
+      allocate(ext(natom), mtmp(ncomp), pext(quick_spl%npair), extb(natom))
       ext = 0.0d0
+      extb = 0.0d0
+      pext = 0.0d0
       s_check = 0.0d0
       s_max = 0.0d0
       do p = 1, quick_spl%npair
@@ -285,8 +361,10 @@ contains
             nu = bfirst(p) + b - 1
             do iao = 1, na(p)
                mu = afirst(p) + iao - 1
-               call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r)
+               call ao_pair_moments(mu, nu, xyz(:,a), mtmp, r, rb)
+               extb(a) = max(extb(a), rb)
                ext(a) = max(ext(a), r)
+               pext(p) = max(pext(p), r)
                s_check = max(s_check, abs(mtmp(1) - quick_qm_struct%s(max(mu,nu),min(mu,nu))))
                s_max = max(s_max, abs(quick_qm_struct%s(max(mu,nu),min(mu,nu))))
             enddo
@@ -303,11 +381,40 @@ contains
       enddo
 
       call build_near_lists()
+      if (cfmm_groups > 0) call build_groups()
       call build_tree()
+      ! diagnostic: QUICK_CFMM_DUMP=1 writes cfmm_pairs.dat (pair: home atom,
+      ! partner atom, extent, Schwarz bound) and cfmm_atoms.dat (atom: x y z)
+      block
+         integer :: dmp, u
+         dmp = 0
+         call env_int('QUICK_CFMM_DUMP', dmp)
+         if (dmp /= 0 .and. master) then
+            open(newunit=u, file='cfmm_pairs.dat', status='replace')
+            do p = 1, quick_spl%npair
+               write(u,'(2i8,2es14.6)') cfmm_home(p), quick_basis%katom(quick_spl%jsh(p)), pext(p), quick_spl%q(p)
+            enddo
+            close(u)
+            open(newunit=u, file='cfmm_atoms.dat', status='replace')
+            do a = 1, natom
+               write(u,'(3es20.12)') xyz(:,a)
+            enddo
+            close(u)
+         endif
+      end block
       allocate(cfmm_mark(natom))
       cfmm_mark = .false.
       cfmm_marked = 0
-      call build_interaction_lists()
+      if (cfmm_fmm) then
+         call build_fmm_lists()
+      else
+         call build_interaction_lists()
+      endif
+      ! groups: far group pairs can sit inside any near atom pair
+      if (cfmm_groups > 0) then
+         has_far = .true.
+         nfar_atoms = natom
+      endif
 
       ! which pairs this rank needs: home atom its own and with far partners
 #ifdef MPIV
@@ -631,11 +738,250 @@ contains
          nreff(n) = 0.0d0
          do k = nfirst(n), nlast(n)
             i = tperm(k)
-            nreff(n) = max(nreff(n), sqrt(sum((xyz(:,i) - ncent(:,n))**2)) + ext(i))
+            nreff(n) = max(nreff(n), sqrt(sum((xyz(:,i) - ncent(:,n))**2)) + extb(i))
          enddo
       enddo
       deallocate(stack, buf, octof, nhalf)
    end subroutine build_tree
+
+
+   !------------------------------------------------------------------
+   ! FMM lists, once per run, by a dual walk of the octree from (root,
+   ! root): converted box pairs (m2l_t, m2l_s) and, per target atom, the
+   ! direct far atoms in int_ptr/int_ent (entries -b, as in the tree code).
+   ! Every ordered atom pair (a,b) with b not near a ends up in exactly one
+   ! converted box pair or one direct term.
+   !------------------------------------------------------------------
+   subroutine build_fmm_lists()
+      use quick_molspec_module, only: natom, xyz
+      integer, allocatable :: ipos(:), st(:), ss(:), dcnt(:), dfill(:), da(:), db(:)
+      double precision, allocatable :: rpos(:), reach(:)
+      integer :: top, t, sn, k, kk, a, b, i, j, cap, ndir, capd
+      double precision :: d
+      logical :: lt_leaf, ls_leaf, ok
+
+      allocate(ipos(natom), rpos(nnode), reach(nnode))
+      do k = 1, natom
+         ipos(tperm(k)) = k
+      enddo
+      ! rpos: atom-centre radius of a box; reach: longest near-list distance
+      ! of its atoms (bounds that avoid the exact near test for far boxes)
+      do t = 1, nnode
+         rpos(t) = 0.0d0
+         reach(t) = 0.0d0
+         do k = nfirst(t), nlast(t)
+            a = tperm(k)
+            rpos(t) = max(rpos(t), sqrt(sum((xyz(:,a) - ncent(:,t))**2)))
+            do kk = near_ptr(a), near_ptr(a+1)-1
+               reach(t) = max(reach(t), sqrt(sum((xyz(:,a) - xyz(:,near_list(kk)))**2)))
+            enddo
+         enddo
+      enddo
+
+      cap = 1024
+      allocate(st(cap), ss(cap), m2l_t(cap), m2l_s(cap))
+      capd = max(16*natom, 1024)
+      allocate(da(capd), db(capd))
+      nm2l = 0
+      ndir = 0
+      top = 1
+      st(1) = 1
+      ss(1) = 1
+      do while (top > 0)
+         t = st(top)
+         sn = ss(top)
+         top = top - 1
+         lt_leaf = all(nchild(:,t) == 0)
+         ls_leaf = all(nchild(:,sn) == 0)
+         if (t == sn) then
+            if (lt_leaf) then
+               call atom_pairs(t, sn)
+            else
+               do i = 1, 8
+                  if (nchild(i,t) == 0) cycle
+                  do j = 1, 8
+                     if (nchild(j,t) == 0) cycle
+                     call push_pair(nchild(i,t), nchild(j,t))
+                  enddo
+               enddo
+            endif
+            cycle
+         endif
+         d = sqrt(sum((ncent(:,t) - ncent(:,sn))**2))
+         ok = d > cfmm_wsbox*(nreff(t) + nreff(sn))
+         if (ok) ok = .not. near_across(t, sn, d)
+         if (ok) then
+            if (nm2l == size(m2l_t)) call grow2(m2l_t, m2l_s, nm2l)
+            nm2l = nm2l + 1
+            m2l_t(nm2l) = t
+            m2l_s(nm2l) = sn
+         else if (lt_leaf .and. ls_leaf) then
+            call atom_pairs(t, sn)
+         else if (ls_leaf .or. (.not. lt_leaf .and. nreff(t) >= nreff(sn))) then
+            do i = 1, 8
+               if (nchild(i,t) > 0) call push_pair(nchild(i,t), sn)
+            enddo
+         else
+            do j = 1, 8
+               if (nchild(j,sn) > 0) call push_pair(t, nchild(j,sn))
+            enddo
+         endif
+      enddo
+
+      ! direct terms by target atom (CSR, entries -b)
+      allocate(int_ptr(natom+1), int_ent(max(ndir,1)), has_far(natom), dcnt(natom), dfill(natom))
+      dcnt = 0
+      do k = 1, ndir
+         dcnt(da(k)) = dcnt(da(k)) + 1
+      enddo
+      int_ptr(1) = 1
+      do a = 1, natom
+         int_ptr(a+1) = int_ptr(a) + dcnt(a)
+      enddo
+      dfill = 0
+      do k = 1, ndir
+         a = da(k)
+         int_ent(int_ptr(a) + dfill(a)) = -db(k)
+         dfill(a) = dfill(a) + 1
+      enddo
+      ! an atom has far partners iff its near list is not every atom
+      do a = 1, natom
+         has_far(a) = near_ptr(a+1) - near_ptr(a) < natom
+      enddo
+      nfar_atoms = count(has_far)
+      cfmm_nint_node = nm2l
+      cfmm_nint_atom = ndir
+      deallocate(ipos, rpos, reach, st, ss, da, db, dcnt, dfill)
+
+   contains
+
+      subroutine push_pair(x, y)
+         integer, intent(in) :: x, y
+         integer :: m
+         if (top == size(st)) then
+            m = top
+            call grow2(st, ss, m)
+         endif
+         top = top + 1
+         st(top) = x
+         ss(top) = y
+      end subroutine push_pair
+
+      subroutine grow2(u, w, n)
+         integer, allocatable, intent(inout) :: u(:), w(:)
+         integer, intent(in) :: n
+         integer, allocatable :: g(:)
+         allocate(g(2*size(u)))
+         g(1:n) = u(1:n)
+         call move_alloc(g, u)
+         allocate(g(2*size(w)))
+         g(1:n) = w(1:n)
+         call move_alloc(g, w)
+      end subroutine grow2
+
+      ! does any atom of box x have a near-list partner in box y?
+      logical function near_across(x, y, dist) result(yes)
+         integer, intent(in) :: x, y
+         double precision, intent(in) :: dist
+         integer :: kx, kn, bb
+         yes = .false.
+         if (dist - rpos(x) - rpos(y) > reach(x)) return
+         do kx = nfirst(x), nlast(x)
+            do kn = near_ptr(tperm(kx)), near_ptr(tperm(kx)+1)-1
+               bb = ipos(near_list(kn))
+               if (bb >= nfirst(y) .and. bb <= nlast(y)) then
+                  yes = .true.
+                  return
+               endif
+            enddo
+         enddo
+      end function near_across
+
+      ! direct terms between the atoms of two leaves (or one leaf with itself)
+      subroutine atom_pairs(x, y)
+         integer, intent(in) :: x, y
+         integer :: kx, ky, ax
+         do kx = nfirst(x), nlast(x)
+            ax = tperm(kx)
+            call cfmm_mark_atom(ax)
+            do ky = nfirst(y), nlast(y)
+               if (cfmm_mark(tperm(ky))) cycle
+               if (ndir == size(da)) call grow2(da, db, ndir)
+               ndir = ndir + 1
+               da(ndir) = ax
+               db(ndir) = tperm(ky)
+            enddo
+         enddo
+         call cfmm_mark_clear()
+      end subroutine atom_pairs
+   end subroutine build_fmm_lists
+
+
+   !------------------------------------------------------------------
+   ! FMM per cycle: box multipoles qn -> local expansions of the target
+   ! boxes (M2L, this rank's share of the list, summed over ranks), down
+   ! the tree (L2L, parents are numbered before their children), and read
+   ! at this rank's atoms (L2P), added into v.
+   !------------------------------------------------------------------
+   subroutine fmm_local(qn, lt, nc, v)
+      use quick_molspec_module, only: natom, xyz
+#ifdef MPIV
+      use quick_mpi_module, only: quick_comm
+      use mpi
+#endif
+      double precision, intent(in) :: qn(:,:)
+      integer, intent(in) :: lt, nc
+      double precision, intent(inout) :: v(:,:)
+      double precision, allocatable :: loc(:,:), lsum(:,:)
+      integer :: k, n, a, ierr
+      allocate(loc(nc, nnode))
+      loc = 0.0d0
+      do k = 1, nm2l
+         if (mod(k-1, cf_nrank) /= cf_rank) cycle
+         call add_interaction(ncent(:,m2l_t(k)) - ncent(:,m2l_s(k)), qn(:,m2l_s(k)), lt, nc, loc(:,m2l_t(k)))
+      enddo
+#ifdef MPIV
+      if (cf_nrank > 1) then
+         allocate(lsum(nc, nnode))
+         call MPI_ALLREDUCE(loc, lsum, nc*nnode, MPI_DOUBLE_PRECISION, MPI_SUM, quick_comm, ierr)
+         loc = lsum
+         deallocate(lsum)
+      endif
+#endif
+      do n = 2, nnode
+         call l2l(loc(:,nparent(n)), ncent(:,n) - ncent(:,nparent(n)), lt, nc, loc(:,n))
+      enddo
+      do a = 1, natom
+         if (mod(a-1, cf_nrank) /= cf_rank) cycle
+         if (.not. has_far(a)) cycle
+         call l2l(loc(:,atom_leaf(a)), xyz(:,a) - ncent(:,atom_leaf(a)), lt, nc, v(:,a))
+      enddo
+      deallocate(loc)
+   end subroutine fmm_local
+
+
+   ! Taylor coefficients (derivatives) about c translated to c+d, added
+   ! into vout: V'_a = sum_{g >= a} V_g d^(g-a)/(g-a)!, orders <= lt.
+   subroutine l2l(vin, d, lt, nc, vout)
+      double precision, intent(in) :: vin(:), d(3)
+      integer, intent(in) :: lt, nc
+      double precision, intent(inout) :: vout(:)
+      integer :: ca, cg, ex, ey, ez
+      double precision :: s, px(0:cfmm_lmax), py(0:cfmm_lmax), pz(0:cfmm_lmax)
+      px(0) = 1.0d0; py(0) = 1.0d0; pz(0) = 1.0d0
+      do ca = 1, lt
+         px(ca) = px(ca-1)*d(1); py(ca) = py(ca-1)*d(2); pz(ca) = pz(ca-1)*d(3)
+      enddo
+      do ca = 1, nc
+         s = 0.0d0
+         do cg = ca, nc
+            ex = cx(cg) - cx(ca); ey = cy(cg) - cy(ca); ez = cz(cg) - cz(ca)
+            if (ex < 0 .or. ey < 0 .or. ez < 0) cycle
+            s = s + vin(cg) * px(ex)*py(ey)*pz(ez) * cfac(cidx(ex,ey,ez))
+         enddo
+         vout(ca) = vout(ca) + s
+      enddo
+   end subroutine l2l
 
 
    !------------------------------------------------------------------
@@ -676,7 +1022,7 @@ contains
                n = stk(top)
                top = top - 1
                if (.not. hasnear(n) .and. &
-                   sqrt(sum((xyz(:,a) - ncent(:,n))**2)) > cfmm_wsbox*(ext(a) + nreff(n))) then
+                   sqrt(sum((xyz(:,a) - ncent(:,n))**2)) > cfmm_wsbox*(extb(a) + nreff(n))) then
                   call push(n)
                   cfmm_nint_node = cfmm_nint_node + 1
                else if (all(nchild(:,n) == 0)) then
@@ -839,6 +1185,14 @@ contains
       write(io,'(" CFMM SETUP: near-list entries = ",i0," (mean ",f8.1," per atom); far sum by ",a, &
            &"; octree nodes = ",i0,", box acceptance wsbox = ",f5.2)') near_ptr(natom+1)-1, &
            dble(near_ptr(natom+1)-1)/dble(natom), trim(merge('tree  ','direct',cfmm_tree)), nnode, cfmm_wsbox
+      if (cfmm_groups > 0) write(io,'(" CFMM SETUP: near/far per group (CFMM_GROUPS = ",i0,", gws = ",f4.2,"): ",i0, &
+           &" groups (",f0.2," per atom); ",a)') cfmm_groups, cfmm_gws, ngrp, dble(ngrp)/dble(natom), &
+           trim(merge('far quartets that need exchange are computed for exchange only ', &
+                      'far quartets are skipped (group exchange safety)               ', cfmm_groups == 3))
+      if (cfmm_epsbox /= cfmm_eps) write(io,'(" CFMM SETUP: box test with extents down to epsbox = ",es8.1, &
+           &" (max ",f7.3," bohr); near lists with eps")') cfmm_epsbox, maxval(extb)
+      if (cfmm_fmm) write(io,'(" CFMM SETUP: full FMM (CFMM_FMM): ",i0," box-to-box conversions (M2L), ",i0, &
+           &" direct atom terms (",f0.1," per atom)")') nm2l, cfmm_nint_atom, dble(cfmm_nint_atom)/dble(natom)
       write(io,'(" CFMM SETUP: order-0 moments vs overlap matrix: max |M0 - S| = ",es10.3, &
            &"  (max |S| = ",es10.3,")")') s_check, s_max
       write(io,'(" CFMM SETUP: AO-pair moments ",a," (",f0.1," MB per process; budget CFMM_MEM = ",i0, &
@@ -874,6 +1228,8 @@ contains
       logical, intent(in), optional :: cart
 
       double precision, allocatable :: q(:,:), v(:,:), qn(:,:), qsum(:,:), mbuf(:,:), vs(:,:)
+      double precision, allocatable :: qg(:,:), vg(:,:), vgs(:,:), vp(:), vps(:)
+      logical :: grp_on
       integer :: p, a, b, ia, ib, mu, nu, nc, n, k, ierr, ns, nq
       integer(int64) :: o
       double precision :: f, val
@@ -891,6 +1247,12 @@ contains
       ns = (lt+1)**2
       nq = merge(ns, nc, sph)
       allocate(q(nc,natom), v(nc,natom), mbuf(ncomp, maxval(na)*maxval(nb)))
+      grp_on = cfmm_groups > 0
+      if (grp_on) then
+         allocate(qg(nc,ngrp), vg(nc,ngrp), vp(nc))
+         qg = 0.0d0
+         vg = 0.0d0
+      endif
 
       ! atom multipoles Q from this rank's pairs (home atom its own, with far
       ! partners); the ranks' parts are summed, every rank needs all of Q
@@ -908,8 +1270,10 @@ contains
                if (stored) then
                   o = loff(p) + (ib-1)*na(p) + ia
                   q(1:nq,b) = q(1:nq,b) + f * dense(mu,nu) * mom(1:nq,o)
+                  if (grp_on) qg(1:nq,cfmm_grp(p)) = qg(1:nq,cfmm_grp(p)) + f * dense(mu,nu) * mom(1:nq,o)
                else
                   q(1:nc,b) = q(1:nc,b) + f * dense(mu,nu) * mbuf(1:nc,(ib-1)*na(p)+ia)
+                  if (grp_on) qg(1:nc,cfmm_grp(p)) = qg(1:nc,cfmm_grp(p)) + f * dense(mu,nu) * mbuf(1:nc,(ib-1)*na(p)+ia)
                endif
             enddo
          enddo
@@ -920,6 +1284,12 @@ contains
          call MPI_ALLREDUCE(q(1:nq,:), qsum, nq*natom, MPI_DOUBLE_PRECISION, MPI_SUM, quick_comm, ierr)
          q(1:nq,:) = qsum
          deallocate(qsum)
+         if (grp_on) then
+            allocate(qsum(nq,ngrp))
+            call MPI_ALLREDUCE(qg(1:nq,:), qsum, nq*ngrp, MPI_DOUBLE_PRECISION, MPI_SUM, quick_comm, ierr)
+            qg(1:nq,:) = qsum
+            deallocate(qsum)
+         endif
       endif
 #endif
       ! spherical atom multipoles back to a Cartesian representative (same
@@ -930,6 +1300,12 @@ contains
             qsum(1:ns,1) = q(1:ns,b)
             call sph_to_cart(qsum(:,1), q(:,b), lt)
          enddo
+         if (grp_on) then
+            do k = 1, ngrp
+               qsum(1:ns,1) = qg(1:ns,k)
+               call sph_to_cart(qsum(:,1), qg(:,k), lt)
+            enddo
+         endif
          deallocate(qsum)
       endif
 
@@ -948,6 +1324,7 @@ contains
             enddo
          enddo
       endif
+      if (cfmm_fmm) call fmm_local(qn, lt, nc, v)
       do a = 1, natom
          if (mod(a-1, cf_nrank) /= cf_rank) cycle
          do k = int_ptr(a), int_ptr(a+1)-1
@@ -965,8 +1342,17 @@ contains
       addmode = .false.
       if (present(add)) addmode = add
       if (.not. addmode) jfar = 0.0d0
+      ! far group pairs inside near atom pairs: potentials per target group
+      if (grp_on) call group_far(qg, lt, nc, vg)
       ! spherical: the potential's Taylor coefficients V/a! in the same basis
       if (sph) then
+         if (grp_on) then
+            allocate(vgs(ns,ngrp), vps(ns))
+            do k = 1, ngrp
+               if (mod(ghome(k)-1, cf_nrank) /= cf_rank) cycle
+               call cart_to_sph(vg(1:nc,k)*cfac(1:nc), vgs(:,k), lt)
+            enddo
+         endif
          allocate(vs(ns,natom))
          do a = 1, natom
             if (mod(a-1, cf_nrank) /= cf_rank) cycle
@@ -977,11 +1363,28 @@ contains
          if (loff(p) < 0) cycle
          a = cfmm_home(p)
          if (.not. stored) call shell_pair_moments(p, xyz(:,a), mbuf)
+         if (grp_on) then
+            if (sph) then
+               vps(1:ns) = vs(1:ns,a) + vgs(1:ns,cfmm_grp(p))
+            else
+               vp(1:nc) = (v(1:nc,a) + vg(1:nc,cfmm_grp(p))) * cfac(1:nc)
+            endif
+         endif
          do ib = 1, nb(p)
             nu = bfirst(p) + ib - 1
             do ia = 1, na(p)
                mu = afirst(p) + ia - 1
-               if (sph) then
+               if (grp_on) then
+                  if (sph) then
+                     o = loff(p) + (ib-1)*na(p) + ia
+                     val = sum(mom(1:ns,o) * vps(1:ns))
+                  else if (stored) then
+                     o = loff(p) + (ib-1)*na(p) + ia
+                     val = sum(mom(1:nc,o) * vp(1:nc))
+                  else
+                     val = sum(mbuf(1:nc,(ib-1)*na(p)+ia) * vp(1:nc))
+                  endif
+               else if (sph) then
                   o = loff(p) + (ib-1)*na(p) + ia
                   val = sum(mom(1:ns,o) * vs(1:ns,a))
                else if (stored) then
@@ -1005,7 +1408,264 @@ contains
 
       deallocate(q, v, mbuf)
       if (allocated(vs)) deallocate(vs)
+      if (allocated(qg)) deallocate(qg, vg, vp)
+      if (allocated(vgs)) deallocate(vgs, vps)
    end subroutine cfmm_jfar
+
+
+   !------------------------------------------------------------------
+   ! Groups of shell pairs per home atom and, per group and near atom,
+   ! the bit mask of that atom's groups that are near (option 2 or 3).
+   !------------------------------------------------------------------
+   subroutine build_groups()
+      use quick_basis_module, only: quick_basis
+      use quick_shellpair_module, only: quick_spl
+      use quick_molspec_module, only: natom, xyz
+      use quick_files_module, only: iOutFile
+      double precision, parameter :: eedge(4) = [3.0d0, 5.0d0, 7.0d0, 9.0d0]
+      double precision, parameter :: dedge(4) = [0.5d0, 3.0d0, 5.0d0, 7.0d0]
+      integer :: lmap(0:24), a, b, k, kk, kn, p, eb, db, lkey, g, h, j, x, y, m, nn
+      integer, allocatable :: gat_ptr(:), gat_list(:), stamp(:), mark(:)
+      integer(int64) :: tot
+      double precision :: d, r
+      logical :: nr
+
+      allocate(cfmm_grp(quick_spl%npair), cfmm_gloc(quick_spl%npair), agrp_ptr(natom+1))
+      ngrp = 0
+      do a = 1, natom
+         agrp_ptr(a) = ngrp + 1
+         lmap = -1
+         nn = 0
+         do k = cfmm_hp_ptr(a), cfmm_hp_ptr(a+1)-1
+            p = cfmm_hp_list(k)
+            eb = 1
+            do kk = 1, 4
+               if (pext(p) > eedge(kk)) eb = kk + 1
+            enddo
+            if (cfmm_groups == 2) then
+               b = quick_basis%katom(quick_spl%jsh(p))
+               d = sqrt(sum((xyz(:,a) - xyz(:,b))**2))
+               db = 1
+               do kk = 1, 4
+                  if (d > dedge(kk)) db = kk + 1
+               enddo
+               lkey = (eb-1)*5 + db - 1
+            else
+               lkey = eb - 1
+            endif
+            if (lmap(lkey) < 0) then
+               lmap(lkey) = nn
+               nn = nn + 1
+            endif
+            cfmm_gloc(p) = lmap(lkey)
+            cfmm_grp(p) = agrp_ptr(a) + lmap(lkey)
+         enddo
+         ngrp = ngrp + nn
+      enddo
+      agrp_ptr(natom+1) = ngrp + 1
+      allocate(gext(ngrp), ghome(ngrp))
+      gext = 0.0d0
+      do a = 1, natom
+         ghome(agrp_ptr(a):agrp_ptr(a+1)-1) = a
+      enddo
+      do p = 1, quick_spl%npair
+         gext(cfmm_grp(p)) = max(gext(cfmm_grp(p)), pext(p))
+      enddo
+
+      ! option 2: the atoms of each group (home atom and partner atoms)
+      if (cfmm_groups == 2) then
+         allocate(gat_ptr(ngrp+1), gat_list(ngrp + quick_spl%npair), stamp(natom), mark(natom))
+         gat_ptr = 0
+         do p = 1, quick_spl%npair
+            gat_ptr(cfmm_grp(p)+1) = gat_ptr(cfmm_grp(p)+1) + 1
+         enddo
+         ! fill with dedup: group by group via its home atom's pairs
+         stamp = 0
+         m = 0
+         do a = 1, natom
+            do g = agrp_ptr(a), agrp_ptr(a+1)-1
+               gat_ptr(g) = m + 1
+               m = m + 1
+               gat_list(m) = a
+               stamp(a) = g
+               do k = cfmm_hp_ptr(a), cfmm_hp_ptr(a+1)-1
+                  p = cfmm_hp_list(k)
+                  if (cfmm_grp(p) /= g) cycle
+                  b = quick_basis%katom(quick_spl%jsh(p))
+                  if (stamp(b) /= g) then
+                     stamp(b) = g
+                     m = m + 1
+                     gat_list(m) = b
+                  endif
+               enddo
+            enddo
+         enddo
+         gat_ptr(ngrp+1) = m + 1
+         mark = 0
+      endif
+
+      ! masks
+      allocate(cfmm_goff(ngrp))
+      tot = 0
+      do a = 1, natom
+         do g = agrp_ptr(a), agrp_ptr(a+1)-1
+            cfmm_goff(g) = tot
+            tot = tot + (near_ptr(a+1) - near_ptr(a))
+         enddo
+      enddo
+      allocate(cfmm_gmask(max(tot,1_int64)))
+      cfmm_gmask = 0
+      do a = 1, natom
+         do g = agrp_ptr(a), agrp_ptr(a+1)-1
+            if (cfmm_groups == 2 .and. cfmm_ksafe) then
+               ! atoms in a density-pattern block with any atom of group g
+               do k = gat_ptr(g), gat_ptr(g+1)-1
+                  x = gat_list(k)
+                  do kk = patP%row_ptr(x), patP%row_ptr(x+1)-1
+                     mark(patP%col_atom(kk)) = g
+                  enddo
+               enddo
+            endif
+            do kn = near_ptr(a), near_ptr(a+1)-1
+               b = near_list(kn)
+               r = sqrt(sum((xyz(:,a) - xyz(:,b))**2))
+               m = 0
+               do h = agrp_ptr(b), agrp_ptr(b+1)-1
+                  j = h - agrp_ptr(b)
+                  nr = (b == a) .or. r <= cfmm_gws*(gext(g) + gext(h))
+                  if (.not. nr .and. cfmm_groups == 2 .and. cfmm_ksafe) then
+                     do k = gat_ptr(h), gat_ptr(h+1)-1
+                        if (mark(gat_list(k)) == g) then
+                           nr = .true.
+                           exit
+                        endif
+                     enddo
+                  endif
+                  if (nr) m = ibset(m, j)
+               enddo
+               cfmm_gmask(cfmm_goff(g) + (kn - near_ptr(a)) + 1) = m
+            enddo
+         enddo
+      enddo
+      if (allocated(gat_ptr)) deallocate(gat_ptr, gat_list, stamp, mark)
+      if (maxval(agrp_ptr(2:natom+1) - agrp_ptr(1:natom)) > 32) then
+         call PrtErr(iOutFile, 'CFMM_GROUPS: more than 32 groups on one atom')
+         call quick_exit(iOutFile, 1)
+      endif
+      allocate(kbuf(4*maxval(na)*maxval(nb)))
+   end subroutine build_groups
+
+
+   !------------------------------------------------------------------
+   ! Far group pairs inside near atom pairs: for this rank's target
+   ! atoms A, every near atom B /= A and every group h of B that is far
+   ! from target group g adds T(R_A - R_B) Q(h) into vg(:,g).
+   !------------------------------------------------------------------
+   subroutine group_far(qg, lt, nc, vg)
+      use quick_molspec_module, only: natom, xyz
+      double precision, intent(in) :: qg(:,:)
+      integer, intent(in) :: lt, nc
+      double precision, intent(inout) :: vg(:,:)
+      double precision :: t(0:lt,0:lt,0:lt)
+      integer :: a, b, kn, g, h, m
+      logical :: have_t
+      ngterm = 0
+      do a = 1, natom
+         if (mod(a-1, cf_nrank) /= cf_rank) cycle
+         do kn = near_ptr(a), near_ptr(a+1)-1
+            b = near_list(kn)
+            if (b == a) cycle
+            have_t = .false.
+            do g = agrp_ptr(a), agrp_ptr(a+1)-1
+               m = cfmm_gmask(cfmm_goff(g) + (kn - near_ptr(a)) + 1)
+               do h = agrp_ptr(b), agrp_ptr(b+1)-1
+                  if (btest(m, h - agrp_ptr(b))) cycle
+                  if (.not. have_t) then
+                     call dtensor(xyz(:,a) - xyz(:,b), lt, t)
+                     have_t = .true.
+                  endif
+                  call add_interaction_t(t, qg(:,h), lt, nc, vg(:,g))
+                  ngterm = ngterm + 1
+               enddo
+            enddo
+         enddo
+      enddo
+   end subroutine group_far
+
+
+   ! add_interaction with the derivative tensor t of 1/R already built
+   subroutine add_interaction_t(t, q, lt, nc, v)
+      integer, intent(in) :: lt, nc
+      double precision, intent(in) :: t(0:lt,0:lt,0:lt), q(:)
+      double precision, intent(inout) :: v(:)
+      double precision :: w(nc), s
+      integer :: ca, cb
+      do cb = 1, nc
+         w(cb) = q(cb) * cfac(cb)
+         if (mod(cord(cb),2) == 1) w(cb) = -w(cb)
+      enddo
+      do ca = 1, nc
+         s = 0.0d0
+         do cb = 1, nc
+            if (cord(ca) + cord(cb) > lt) exit
+            s = s + w(cb) * t(cx(ca)+cx(cb), cy(ca)+cy(cb), cz(ca)+cz(cb))
+         enddo
+         v(ca) = v(ca) + s
+      enddo
+   end subroutine add_interaction_t
+
+
+   !------------------------------------------------------------------
+   ! Exchange-only digestion of quartet (p|q) (option 3): the density
+   ! blocks of the two pairs, P(I,J) and P(K,L) (both triangles), which
+   ! feed only its Coulomb terms when the four shells are distinct, are
+   ! zeroed for the digestion and restored after it.
+   !------------------------------------------------------------------
+   subroutine cfmm_kmask_on(p, q)
+      use quick_calculated_module, only: quick_qm_struct
+      integer, intent(in) :: p, q
+      integer :: n
+      n = 0
+      call save_block(p)
+      call save_block(q)
+   contains
+      subroutine save_block(pp)
+         integer, intent(in) :: pp
+         integer :: i, j
+         do j = bfirst(pp), bfirst(pp)+nb(pp)-1
+            do i = afirst(pp), afirst(pp)+na(pp)-1
+               kbuf(n+1) = quick_qm_struct%dense(i,j)
+               kbuf(n+2) = quick_qm_struct%dense(j,i)
+               n = n + 2
+               quick_qm_struct%dense(i,j) = 0.0d0
+               quick_qm_struct%dense(j,i) = 0.0d0
+            enddo
+         enddo
+      end subroutine save_block
+   end subroutine cfmm_kmask_on
+
+
+   subroutine cfmm_kmask_off(p, q)
+      use quick_calculated_module, only: quick_qm_struct
+      integer, intent(in) :: p, q
+      integer :: n
+      ! restore in reverse order (a block of one shell is its own transpose)
+      n = 2*(na(p)*nb(p) + na(q)*nb(q))
+      call restore_block(q)
+      call restore_block(p)
+   contains
+      subroutine restore_block(pp)
+         integer, intent(in) :: pp
+         integer :: i, j
+         do j = bfirst(pp)+nb(pp)-1, bfirst(pp), -1
+            do i = afirst(pp)+na(pp)-1, afirst(pp), -1
+               quick_qm_struct%dense(j,i) = kbuf(n)
+               quick_qm_struct%dense(i,j) = kbuf(n-1)
+               n = n - 2
+            enddo
+         enddo
+      end subroutine restore_block
+   end subroutine cfmm_kmask_off
 
 
    !------------------------------------------------------------------
@@ -1155,13 +1815,15 @@ contains
    ! normalization, as in the overlap matrix). rext: extent of the pair's
    ! charge about h, down to cfmm_eps.
    !------------------------------------------------------------------
-   subroutine ao_pair_moments(mu, nu, h, m, rext)
+   subroutine ao_pair_moments(mu, nu, h, m, rext, rextb)
       use quick_basis_module, only: quick_basis, aexp, dcoeff, itype, ncontract
       use quick_molspec_module, only: xyz
       integer, intent(in) :: mu, nu
       double precision, intent(in) :: h(3)
       double precision, intent(out) :: m(:)
       double precision, intent(out) :: rext
+      ! extent down to cfmm_epsbox (box test)
+      double precision, intent(out), optional :: rextb
 
       integer :: i, j, c, d
       double precision :: a, b, pexp, pc(3), ra(3), rb(3), w, m1(0:cfmm_lmax,3), kab, g
@@ -1170,6 +1832,7 @@ contains
       rb = xyz(:,quick_basis%ncenter(nu))
       m = 0.0d0
       rext = 0.0d0
+      if (present(rextb)) rextb = 0.0d0
       do i = 1, ncontract(mu)
          a = aexp(i,mu)
          do j = 1, ncontract(nu)
@@ -1189,6 +1852,10 @@ contains
             g = abs(w) * kab * (3.14159265358979324d0/pexp)**1.5d0
             if (g > cfmm_eps) then
                rext = max(rext, sqrt(sum((pc-h)**2)) + sqrt(log(g/cfmm_eps)/pexp) &
+                    + 0.5d0*dble(sum(itype(:,mu)) + sum(itype(:,nu)))/sqrt(pexp))
+            endif
+            if (present(rextb)) then
+               if (g > cfmm_epsbox) rextb = max(rextb, sqrt(sum((pc-h)**2)) + sqrt(log(g/cfmm_epsbox)/pexp) &
                     + 0.5d0*dble(sum(itype(:,mu)) + sum(itype(:,nu)))/sqrt(pexp))
             endif
          enddo
