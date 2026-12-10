@@ -124,7 +124,8 @@ module quick_method_module
         integer :: cfmm_mem = -1       ! MB allowed for stored moments (CFMM_MEM=n); -1: default
         integer :: cfmm_sph = -1       ! stored moments in spherical form (CFMM_SPH=0/1); -1: default (1)
         integer :: cfmm_fmm = -1       ! full FMM far field (CFMM_FMM=0/1); -1: default (0)
-        integer :: cfmm_groups = -1    ! near/far per group of pairs (CFMM_GROUPS=0/2/3); -1: default (0)
+        integer :: cfmm_groups = -1    ! near/far per group of pairs (CFMM_GROUPS=0/1/2/3); -1: default (0)
+        integer :: cfmm_hred = -1      ! harmonic-reduced far-field interactions (CFMM_HRED=0/1); -1: default (0)
 
         ! this part is about ECP
         logical :: ecp                 ! ECP
@@ -316,6 +317,7 @@ module quick_method_module
             call MPI_BCAST(self%cfmm_sph,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%cfmm_fmm,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%cfmm_groups,1,mpi_integer,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%cfmm_hred,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%ifragbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%iSG,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%iscf,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -711,10 +713,17 @@ module quick_method_module
                   call quick_exit(OUTFILEHANDLE,1)
                endif
             endif
+            if (found_keyword(keyWD,'CFMM_HRED')) then
+               call read(keyWD,'CFMM_HRED', self%cfmm_hred)
+               if (self%cfmm_hred /= 0 .and. self%cfmm_hred /= 1) then
+                  call PrtErr(OUTFILEHANDLE, "CFMM_HRED must be 0 or 1.")
+                  call quick_exit(OUTFILEHANDLE,1)
+               endif
+            endif
             if (found_keyword(keyWD,'CFMM_GROUPS')) then
                call read(keyWD,'CFMM_GROUPS', self%cfmm_groups)
-               if (self%cfmm_groups /= 0 .and. self%cfmm_groups /= 2 .and. self%cfmm_groups /= 3) then
-                  call PrtErr(OUTFILEHANDLE, "CFMM_GROUPS must be 0, 2 or 3.")
+               if (self%cfmm_groups < 0 .or. self%cfmm_groups > 3) then
+                  call PrtErr(OUTFILEHANDLE, "CFMM_GROUPS must be 0, 1, 2 or 3.")
                   call quick_exit(OUTFILEHANDLE,1)
                endif
             endif
@@ -1222,7 +1231,8 @@ module quick_method_module
             self%cfmm_mem = -1         ! CFMM moment memory budget in MB (CFMM_MEM=n), -1: default
             self%cfmm_sph = -1         ! CFMM stored moments in spherical form (CFMM_SPH=0/1), -1: default
             self%cfmm_fmm = -1         ! CFMM full FMM far field (CFMM_FMM=0/1), -1: default
-            self%cfmm_groups = -1      ! CFMM near/far per group of pairs (CFMM_GROUPS=0/2/3), -1: default
+            self%cfmm_groups = -1      ! CFMM near/far per group of pairs (CFMM_GROUPS=0/1/2/3), -1: default
+            self%cfmm_hred = -1        ! CFMM harmonic-reduced interactions (CFMM_HRED=0/1), -1: default
             self%MFCCCUT = 3.0d0       ! contact cutoff for MFCC connection terms
 
             self%iscf = 200
