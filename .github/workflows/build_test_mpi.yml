@@ -153,6 +153,7 @@ jobs:
             fi
             sudo apt-get clean
           fi
+
       - name: 'Log Softare Environment Configuration'
         run: |
           if [ "$RUNNER_OS" == "Linux" ]; then
@@ -171,6 +172,7 @@ jobs:
             echo "MPI version:"
             mpirun --version
           fi
+
       - name: 'Setup Environment Variables for Running Tests'
         run: |
           echo "QUICK_BASIS=$PWD/install/basis" >> "$GITHUB_ENV"
@@ -227,6 +229,7 @@ jobs:
           include-hidden-files: true
           retention-days: 3
           compression-level: 6
+
   build-and-test-mpi-cmake:
     strategy:
       fail-fast: false
@@ -618,6 +621,7 @@ jobs:
         run: |
           if [ ${{ matrix.compiler-type }} == 'INTELLLVM' ]; then
             source /opt/intel/oneapi/setvars.sh
+            export FI_PROVIDER=tcp
           fi
           cd install
           ./runtest --mpi --full
