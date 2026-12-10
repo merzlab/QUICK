@@ -51,8 +51,7 @@ subroutine inidivcon(natomsaved)
   use quick_method_module, only: quick_method
   use quick_molspec_module, only: quick_molspec, natom, xyz
   use quick_files_module, only: iOutFile, iPDBFile, PDBFileName, &
-                                 iFragPreFile, iFragPostFile, fragPreFileName, fragPostFileName, &
-                                 iMmChgFile, mmChgFileName
+                                 iFragPreFile, iFragPostFile, fragPreFileName, fragPostFileName
   use quick_mfcc_module, only: Ftmp, linetmp
   use quick_mpi_module, only: master
 #if defined(MPIV)
@@ -66,17 +65,9 @@ subroutine inidivcon(natomsaved)
   ! original implicit types.
   double precision :: dis, rmin
   integer :: i, icc, ii, iiii, io, itemp, itt, j, j2, jblockatom, jj, jnum, &
-             jtemp, jtt, jtt2, k1, k2, kk, nntemp, iblockatom
+             jtemp, jtt, jtt2, k1, k2, kk, m1, m2, m10, m20, nntemp, iblockatom
 
   double precision rbuffer1,rbuffer2
-  ! Dual buffer (DNCRB2 > DNCRB): dcbuffer1 is the inner buffer, the only one
-  ! paired with the core in the density, Fermi level and energy; dcbuffer2 is
-  ! the outer shell, which joins the subsystem SCF and nothing else.
-  logical :: dualbuf
-  integer :: nouter
-  integer, allocatable :: dcrole(:)           ! 1 core, 2 inner buffer, 0 otherwise
-  logical, allocatable :: ininner(:)          ! inner-subsystem membership scratch
-
   character*6,allocatable:: sn(:)             ! series no.
   double precision,allocatable::coord(:,:)    ! cooridnates
   integer,allocatable::class(:),ttnumber(:)   ! class and residue number
@@ -251,15 +242,6 @@ subroutine inidivcon(natomsaved)
 
      if(quick_method%ifragbasis.lt.4) then
      write(iOutfile,'("RBuffer=",f7.2," A")') rbuffer1
-     endif
-
-     dualbuf = (quick_method%ifragbasis.lt.4) .and. (rbuffer2.gt.0.0d0)
-     if (dualbuf) then
-        if (rbuffer2.le.rbuffer1) then
-           call PrtErr(iOutFile,'DNCRB2 is the outer buffer radius and must be larger than DNCRB.')
-           call quick_exit(iOutFile,1)
-        endif
-        write(iOutfile,'("RBuffer2=",f7.2," A  (dual buffer: SCF to RBuffer2, density/Fermi/energy from RBuffer)")') rbuffer2
      endif
 
      !-------------------MPI/MASTER---------------------------------------
@@ -1006,29 +988,20 @@ subroutine inidivcon(natomsaved)
         enddo
      enddo
 
-     ! dclogic(itt,a,b)=1 excludes the pair from the density and the energy.
-     ! A pair is kept only if one atom is core and the other is core or inner
-     ! buffer -- exactly the pairs dcoverlap counts. Without DNCRB2 dcsub is
-     ! core + buffer1, so this reduces to excluding buffer1-buffer1 pairs.
-     allocate(dcrole(natomt))
-     dcrole = 0
      do itt=1,np
-        do j=1,dcbuffer1n(itt)
-           dcrole(dcbuffer1(itt,j)) = 2
-        enddo
-        do j=1,dccoren(itt)
-           dcrole(dccore(itt,j)) = 1
-        enddo
         do jtt=1,dcsubn(itt)
            Iblockatom=dcsub(itt,jtt)
            do jtt2=1,dcsubn(itt)
               Jblockatom=dcsub(itt,jtt2)
-              if ((dcrole(Iblockatom).eq.1 .and. dcrole(Jblockatom).ge.1) .or. &
-                  (dcrole(Jblockatom).eq.1 .and. dcrole(Iblockatom).ge.1)) then
-                 dclogic(itt,jtt,jtt2)=0
-              else
-                 dclogic(itt,jtt,jtt2)=1
-              endif
+              do m1=1,dcbuffer1n(itt)
+                 m10=dcbuffer1(itt,m1)
+                 do m2=1,dcbuffer1n(itt)
+                    m20=dcbuffer1(itt,m2)
+                    if(Iblockatom.eq.m10.and.Jblockatom.eq.m20)then
+                       dclogic(itt,jtt,jtt2)=1
+                    endif
+                 enddo
+              enddo
 
               if (allocated(dcconnect)) then
                  do itemp=kshells(Iblockatom),kshellf(Iblockatom)
@@ -1040,21 +1013,7 @@ subroutine inidivcon(natomsaved)
               endif
            enddo
         enddo
-        do jtt=1,dcsubn(itt)
-           dcrole(dcsub(itt,jtt)) = 0
-        enddo
      enddo
-     deallocate(dcrole)
-
-     if (dualbuf) then
-        nouter = 0
-        do itt=1,np
-           nouter = nouter + dcbuffer2n(itt)
-        enddo
-        write(iOutfile,'(" DUAL BUFFER: ",i0," outer-shell atoms over ",i0, &
-           &" subsystems (mean ",f7.2,"); they enter the SCF only")') &
-           nouter, np, dble(nouter)/dble(max(np,1))
-     endif
 
      !-------------------MPI/MASTER---------------------------------------
   endif masterwork_inidivcon_setvar
@@ -1266,80 +1225,6 @@ subroutine inidivcon(natomsaved)
         endif
      endif
 #endif
-  endif
-
-  !===================================================================
-  ! STEP 6. MM embedding charges (MMEMBED), if requested
-  !===================================================================
-  ! Placed here because it needs dcsub/dcsubn/np in their FINAL state --
-  ! after fragment elimination and after the STEP 4 broadcast -- so the
-  ! QM/MM split is taken against the same subsystem lists that divideS
-  ! and Odivided slice against. Every rank reads the file: it is one
-  ! number per atom, so broadcasting it would cost more than re-reading,
-  ! and having every rank hold the full array keeps the later
-  ! per-fragment list construction rank-local.
-  !
-  ! Without MMEMBED nothing here runs and standard DnC is unaffected.
-  if (quick_method%mmembed) then
-     mmierr = 0
-
-     ! Ordering first: a charge list read against a permuted geometry is
-     ! worse than no charge list, because it converges to a wrong answer
-     ! instead of failing. Master only -- it reads the pdb, and every rank
-     ! would otherwise race on the same unit.
-     if (master) then
-        call mm_embed_check_order(iOutFile, mmierr)
-        if (mmierr /= 0) then
-           call PrtErr(iOutFile,'MMEMBED cannot run on this atom ordering.')
-           call quick_exit(iOutFile,1)
-        endif
-     endif
-
-     call mm_embed_read(iMmChgFile, mmChgFileName, natom, iOutFile, mmierr)
-     if (mmierr /= 0) then
-        call PrtErr(iOutFile,'Could not read the MM embedding charge file.')
-        call quick_exit(iOutFile,1)
-     endif
-
-     call mm_embed_alloc_scratch(natom, mmierr)
-     if (mmierr /= 0) then
-        call PrtErr(iOutFile,'Could not allocate the MM embedding scratch arrays.')
-        call quick_exit(iOutFile,1)
-     endif
-
-     ! DEACTIVATED: the MMPAIR atom-fragment map and the distance neighbour
-     ! lists. See the note in quick_mm_embed_module.f90 -- both boundaries were
-     ! implemented, measured, and confirmed not viable, and the keywords that
-     ! reached this code are now refused in quick_method_module.f90.
-     !
-     ! if (quick_method%mmscope .eq. 2 .or. quick_method%mmcutoff .gt. 0.0d0) then
-     !    mmierr = 0
-     !    call mm_embed_build_pairmap(iOutFile, mmierr)
-     !    if (mmierr /= 0) then
-     !       call PrtErr(iOutFile,'Could not build the MMPAIR atom-fragment map.')
-     !       call quick_exit(iOutFile,1)
-     !    endif
-     !    mm_pair_active = .true.
-     ! endif
-     !
-     ! if (quick_method%mmcutoff .gt. 0.0d0) then
-     !    mmierr = 0
-     !    call mm_embed_build_distmap(quick_method%mmcutoff, iOutFile, mmierr)
-     !    if (mmierr /= 0) then
-     !       call PrtErr(iOutFile,'Could not build the MMEMBED distance neighbour lists.')
-     !       call quick_exit(iOutFile,1)
-     !    endif
-     !    mm_dist_active = .true.
-     ! endif
-
-     if (master) then
-        call mm_embed_report(iOutFile, mmierr)
-        call flush(iOutFile)
-        if (mmierr /= 0) then
-           call PrtErr(iOutFile,'The MM embedding QM/MM partition failed its consistency checks.')
-           call quick_exit(iOutFile,1)
-        endif
-     endif
   endif
 
   !===================================================================

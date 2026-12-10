@@ -1164,7 +1164,6 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
 #endif
       imin = 1!nelecdcsub(itt)/2
       imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
-      endif
 !      if(mod(nelecdcsub(itt),2).eq.1)imax = nelecdcsub(itt)/2+2
       if (evaldcsub(imin,ifrag) .lt. emin) then
          emin = evaldcsub(imin,ifrag)
