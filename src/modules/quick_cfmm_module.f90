@@ -197,6 +197,16 @@ module quick_cfmm_module
    ! which term kinds may get a lower order (bits: 1 direct, 2 box-to-atom,
    ! 3 box-to-box, 4 atom-to-box); QUICK_CFMM_LKINDS, default all
    integer, save :: cfmm_lkinds = 15
+   ! tolerance factor of the order rule (QUICK_CFMM_LTOL, default 1e-2): a
+   ! term gets the lowest l with x^(l+1) <= ltol * (1/wsbox)^(L+1). Below 1
+   ! the per-term bound is stricter than the box-test edge, so that the
+   ! errors of the many distant terms of a large system do not add up past
+   ! it. First-cycle far-field energy error vs exact, radii at 1e-2:
+   !   ltol 1:    812 atoms 5.6e-8 (FMM) / 2.4e-7 (tree); 3248: 1.4e-6 / 6.0e-6
+   !   ltol 1e-2: 812 atoms 1.8e-11 / 3.0e-10;           3248: 2.5e-8 / 1.2e-7
+   ! (default far field, no order rule: 3248 atoms 1.4e-7), at about 5x
+   ! the speed of the default far field together with CFMM_HRED.
+   double precision, save :: cfmm_ltol = 1.0d-2
    integer(int64), save :: cfmm_nterm = 0, cfmm_cost_full = 0, cfmm_cost_used = 0
    ! Quartet statistics (QUICK_CFMM_STATS=1), per SCF cycle, for choosing
    ! the near/far criteria per system. Quartets visited inside the atom
@@ -367,6 +377,8 @@ contains
          cfmm_hred = (la /= 0)
          call env_real('QUICK_CFMM_EPSORDER', cfmm_epsorder)
          call env_int('QUICK_CFMM_LKINDS', cfmm_lkinds)
+         call env_real('QUICK_CFMM_LTOL', cfmm_ltol)
+         if (cfmm_ltol <= 0.0d0) cfmm_ltol = 1.0d-2
       end block
       block
          integer :: st
@@ -1370,7 +1382,8 @@ contains
             if (x <= 0.0d0) then
                l = cfmm_lmin
             else
-               l = ceiling(dble(lt+1) * log(xref) / log(x) - 1.0d-12) - 1
+               ! lowest l with x^(l+1) <= ltol * xref^(L+1)
+               l = ceiling((log(cfmm_ltol) + dble(lt+1) * log(xref)) / log(x) - 1.0d-12) - 1
                l = max(cfmm_lmin, min(lt, l))
             endif
          endif
