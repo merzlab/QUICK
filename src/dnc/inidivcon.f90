@@ -1600,7 +1600,7 @@ subroutine divideX
   ! Former implicit locals, declared explicitly with no change to their
   ! original implicit types. "sum" shadows the SUM intrinsic within this
   ! scope, exactly as it did implicitly before.
-  integer :: nbasissave, itt, iixiao, jjxiao, i, j, k, nk
+  integer :: itt, iixiao, jjxiao, i, j, k
   double precision :: sum
   double precision :: Sminhalf(nbasis), &
        V(3,nbasis)
@@ -1612,7 +1612,15 @@ subroutine divideX
 
   ! Now diagonalize HOLD to generate the eigenvectors and eigenvalues.
 
-  nbasissave=nbasis
+  ! The nbasissave=nbasis / nbasis=nbasissave pair that used to bracket the
+  ! loop below is gone with the "nbasis = nbasisdc(itt)" it existed to undo
+  ! (see the MAT_DIAG call). A save/restore around a body that no longer
+  ! changes nbasis is worse than nothing: it reads as though nbasis were the
+  ! fragment dimension in here, which is exactly the assumption that broke
+  ! when the assignment was dropped and the restore was not.
+  ! Sminhalf, V and IDEGEN1 above are sized from the global nbasis at entry,
+  ! which is what they want -- they are indexed by nbasisdc(itt) below, so
+  ! global-sized is simply large enough.
 
    myrank = 0
 #ifdef MPIV
@@ -1638,7 +1646,31 @@ subroutine divideX
         enddo
      enddo
 
-     call MAT_DIAG(Odcsubtemp, NBASIS, NBASIS, EVAL1temp, VECtemp)
+     ! The fragment's own dimension, passed explicitly.
+     !
+     ! This read "MAT_DIAG(Odcsubtemp, NBASIS, NBASIS, ...)" and relied on a
+     ! "nbasis = nbasisdc(itt)" assignment a few lines above, which temporarily
+     ! shrank the GLOBAL basis count so that NBASIS meant the fragment's
+     ! dimension here. Both upstream branches have that assignment --
+     ! dnc-development as "nbasis = nbasisdc(itt)", dnc-mm-coulomb as
+     ! "nbasis = nk" inside its DNCCAPOP block -- and the merge dropped it
+     ! along with that block while keeping the nbasissave/restore pair that
+     ! bracketed it.
+     !
+     ! Without it this asked for an nbasis x nbasis eigenproblem out of arrays
+     ! allocated nbasisdc(itt) x nbasisdc(itt): the matrix was read at the wrong
+     ! stride and far past its end, and eval/evec were written past theirs. The
+     ! symptom was "MAT_DIAG: eigensolver FAILED, info = 426, matrix dimension =
+     ! 439" -- dsyevd failing to converge on garbage, with 439 the global nbasis
+     ! rather than any fragment's size.
+     !
+     ! Fixed by naming the dimension instead of restoring the global mutation.
+     ! MAT_DIAG takes (A, LDA, N, ...) and Odcsubtemp/VECtemp are allocated
+     ! exactly nbasisdc(itt) square, so LDA = N = nbasisdc(itt). Nothing else in
+     ! this routine reads nbasis as a fragment dimension -- every loop below
+     ! already says nbasisdc(itt) -- so the global is now left alone entirely
+     ! and the trap cannot come back.
+     call MAT_DIAG(Odcsubtemp, nbasisdc(itt), nbasisdc(itt), EVAL1temp, VECtemp)
 
      ! Consider the following:
 
@@ -1715,8 +1747,6 @@ subroutine divideX
      if (allocated(IDEGEN1temp)) deallocate(IDEGEN1temp)
 
   enddo
-
-  nbasis=nbasissave
 
   return
 end subroutine dividex
