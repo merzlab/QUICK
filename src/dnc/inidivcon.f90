@@ -725,17 +725,6 @@ subroutine inidivcon(natomsaved)
            enddo
         enddo
 
-        ! Park each survivor's inner subsystem (core + inner buffer, the
-        ! first dcsubn1 entries before sorting) in dcbuffer2, which is
-        ! rebuilt below anyway. The sort that follows loses the split.
-        do i=1,nsurv
-           dcbuffer2n(i)=dcsubn1(isurv(i))
-           dcbuffer2(i,1:dcbuffer2n(i))=dcsub(isurv(i),1:dcsubn1(isurv(i)))
-        enddo
-        do i=1,nsurv
-           dcsubn1(i)=dcbuffer2n(i)
-        enddo
-
         ! we finish dccore, now we will work on dcsub
         do i=1,nsurv
            temp1d(i)=dcsubn(isurv(i))
@@ -837,6 +826,13 @@ subroutine inidivcon(natomsaved)
      NNmax=0
      do i=1,np
         NNmax=max(NNmax,nbasisdc(i))
+     enddo
+    ! Max atoms in any one fragment's dcsub, now that elimination has settled
+     ! and dcsubn holds its final values -- sizes dclogic (below) to exactly
+     ! what the largest surviving fragment needs instead of guessing a cap.
+     ndcmax=0
+     do i=1,np
+        ndcmax=max(ndcmax,dcsubn(i))
      enddo
 
      !-----------------------------------------------------------------!

@@ -731,38 +731,6 @@ endif
       if (allocated(dcco)) deallocate(dcco)
       if (allocated(VECtemp)) deallocate(VECtemp)
 
-#ifdef MPIV
-      ! No reduction of eValDCSub / coDCSub here. Once those arrays became
-      ! per-rank (NNMax x nfrags) there is nothing to reassemble: each rank's
-      ! copy is already complete for the fragments it owns, and MPI_SUM over
-      ! them would add fragment k of one rank to fragment k of another, which
-      ! are different subsystems. The element counts np*NNMax and
-      ! NNMax*NNMax*np that the old calls used are also now larger than the
-      ! allocations, so leaving them in would have overrun the buffers.
-      !
-      ! DC-MP2, the one consumer that needs all np subsystems, is refused in
-      ! inidivcon when the arrays are distributed.
-
-      ! TEMPORARY DIAGNOSTIC (stage 3 of 3) -- delete once the parallel DnC
-      ! SCF matches. See the DBGDC block before the loop for how to read it.
-      if (quick_method%debug) then
-#ifdef MPIV
-         do ifrag=1, mpi_dc_fragn(myrank)
-            itt = mpi_dc_frag(myrank, ifrag)
-#else
-         do itt=1,np
-            ifrag=itt
-#endif
-            dbg_evl = 0.0d0
-            do I=1,nbasisdc(itt)
-               dbg_evl = dbg_evl + abs(evaldcsub(I,ifrag))
-            enddo
-            write(ioutfile,'("DBGDC cyc",i4," frag",i6," EVL ",es22.14)') jscf, itt, dbg_evl
-         enddo
-         call flush(ioutfile)
-      endif
-#endif
-
       quick_scratch%hold(:,:) = quick_qm_struct%dense(:,:)
 
       !nbasis=nbasissave
@@ -964,12 +932,6 @@ endif
                (quick_qm_struct%E((quick_molspec%nelec/2)+1) - quick_qm_struct%E(quick_molspec%nelec/2))*AU_TO_EV
          diisdone=.true.
          quick_method%scf_conv=.true.
-
-         ! Route (a) step 4b's cap population used to be reported here. It moved
-         ! below, past the diisdone broadcast: PDCSub and SMatrixDCSub are
-         ! allocated per rank, so the total is a sum over all of them and the
-         ! routine is collective -- which it cannot be from inside this
-         ! master-only block.
 
 !         if (quick_method%QCint) then
 !            do itt=1, np
