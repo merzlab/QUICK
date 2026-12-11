@@ -626,8 +626,8 @@ endif
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               Odcsubtemp(I,J) = Odcsub(itt,I,J)
-               Xdcsubtemp(I,J) = Xdcsub(itt,I,J)
+               Odcsubtemp(I,J) = Odcsub(I,J,itt)
+               Xdcsubtemp(I,J) = Xdcsub(I,J,itt)
             enddo
          enddo
 
@@ -672,9 +672,9 @@ endif
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               Odcsub(itt,I,J) = Odcsubtemp(I,J)
+               Odcsub(I,J,itt) = Odcsubtemp(I,J)
             enddo
-            evaldcsub(itt,I)= EVAL1temp(I)
+            evaldcsub(I,itt)= EVAL1temp(I)
          enddo
   
            ! Calculate C = XC' and form a new density matrix.
@@ -772,8 +772,8 @@ endif
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               Odcsubtemp(I,J) = OBdcsub(itt,I,J)
-               Xdcsubtemp(I,J) = Xdcsub(itt,I,J)
+               Odcsubtemp(I,J) = OBdcsub(I,J,itt)
+               Xdcsubtemp(I,J) = Xdcsub(I,J,itt)
             enddo
          enddo
 
@@ -817,9 +817,9 @@ endif
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               OBdcsub(itt,I,J) = Odcsubtemp(I,J)
+               OBdcsub(I,J,itt) = Odcsubtemp(I,J)
             enddo
-            evalbdcsub(itt,I)= EVAL1temp(I)
+            evalbdcsub(I,itt)= EVAL1temp(I)
          enddo
 
 
@@ -1152,8 +1152,8 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
       imin = 1!nelecdcsub(itt)/2
       imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
 !      if(mod(nelecdcsub(itt),2).eq.1)imax = nelecdcsub(itt)/2+2
-      emin = min(emin,evalbdcsub(itt,imin))
-      emax = max(emax,evalbdcsub(itt,imax))
+      emin = min(emin,evalbdcsub(imin,itt))
+      emax = max(emax,evalbdcsub(imax,itt))
    enddo
 
    ! Use a bisection technique to determine the fermi energy.
@@ -1197,7 +1197,7 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
       enddo
       do itt=1,np
          do K=1,nbasisdc(itt)
-            deltae = evalbdcsub(itt,K) - efermi(1)
+            deltae = evalbdcsub(K,itt) - efermi(1)
             arg = betah*deltae
             ! Fermi Function part
             if(arg > 25.0d0)then
@@ -1225,8 +1225,8 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
       do itt=1,np
          do I=1,nbasisdc(itt)
             do J=I,nbasisdc(itt)
-               PBdcsub(itt,I,J)=PBdcsubtran(J,I,itt)
-               PBdcsub(itt,J,I)=PBdcsub(itt,I,J)
+               PBdcsub(I,J,itt)=PBdcsubtran(J,I,itt)
+               PBdcsub(J,I,itt)=PBdcsub(I,J,itt)
             enddo
          enddo
       enddo
@@ -1248,8 +1248,8 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
                      do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                         quick_qm_struct%denseb(itemp,jtemp)= quick_qm_struct%denseb(itemp,jtemp)+ &
                               invdcoverlap(Iblockatom,Jblockatom)* &
-                              PBdcsub(itt,Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
-                              Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1)
+                              PBdcsub(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
+                              Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,itt)
                      enddo
                   endif
                   Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1

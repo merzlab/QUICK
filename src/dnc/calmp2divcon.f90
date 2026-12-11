@@ -5,7 +5,7 @@
 
 subroutine calmp2divcon
    use quick_divcon_module, only: np, wtospoint, nBasisDC, DCSubn, DCSub, DCCoren, DCCore, &
-                                   coDCSub, eValDCSub, nElecMP2Sub, mp2Shell
+                                   coDCSub, eValDCSub, nElecMP2Sub, mp2Shell, mpi_dc_fragn, mpi_dc_frag
    use quick_basis_module, only: quick_basis, nshell, nbasis, Ycutoff, orbmp2dc, orbmp2dcsub, &
                                  orbmp2i331dc, orbmp2j331dc, orbmp2k331dc, orbmp2k331dcsub
    use quick_molspec_module, only: natom, quick_molspec
@@ -15,6 +15,10 @@ subroutine calmp2divcon
    use quick_method_module, only: quick_method
    use quick_timer_module, only: timer_begin, timer_end, timer_cumer
    use quick_gaussian_class_module
+   use quick_mpi_module, only: bMPI, master
+#if defined(MPIV)
+   use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
+#endif
    implicit none
 
    logical locallog1,locallog2
@@ -35,8 +39,15 @@ subroutine calmp2divcon
               k, k1, k3, k33, kkat, kkatom, kkk, l, l1, l3, l3new, llat, llatom, &
               lll, nbasistemp, nii1, nii2, njj1, njj2, nkk1, nkk2, nll1, nll2, &
               nxiao1, nxiao2, ii111, ii112, jj111, jj112, kk111, kk112, ll111, ll112
+   integer :: myrank, ifrag
 
 RECORD_TIME(timer_begin%TMP2)
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+#endif
 
  is = 0
  quick_basis%first_shell_basis_function(1) = 1
@@ -64,13 +75,18 @@ RECORD_TIME(timer_begin%TMP2)
  write(ioutfile,*) 'DC-MP2 Energies'
  write(ioutfile,*) ' '
 
-do itt=1,np
-
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
  do i=1,nbasisdc(itt)
   do j=1,nbasisdc(itt)
-    quick_qm_struct%co(i,j)=COdcsub(i,j,itt)
+    quick_qm_struct%co(i,j)=COdcsub(i,j,ifrag)
   enddo
- enddo 
+ enddo
 
  do i=1,nbasisdc(itt)
   do j=1,nbasisdc(itt)
@@ -257,10 +273,10 @@ ntemp=0
 
 !            print*,co(kkk,i3),co(lll,i3)
             comax=max(comax,dabs(quick_qm_struct%co(wtospoint(itt,kkk),i3)))
-            comax=max(comax,dabs(quick_qm_struct%co(wtospoint(itt,lll),i3)))    
-       
+            comax=max(comax,dabs(quick_qm_struct%co(wtospoint(itt,lll),i3)))
+
           enddo
-       enddo        
+       enddo
 
             Xiaotest=xiaotest1*comax
 !            DNmax=max(4.0d0*cutmatrix(II,JJ),4.0d0*cutmatrix(KK,LL), &
@@ -391,13 +407,13 @@ if(mod(nelecmp2sub(itt),2).eq.0)then
             do k=i3,iocc
           do j=1,ivir
                if(k.gt.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(i3,ifrag)+Evaldcsub(k,ifrag) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,ifrag)-Evaldcsub(l+nelecmp2sub(itt)/2,ifrag)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                if(k.eq.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(i3,ifrag)+Evaldcsub(k,ifrag) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,ifrag)-Evaldcsub(l+nelecmp2sub(itt)/2,ifrag)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                 enddo
@@ -410,13 +426,13 @@ if(mod(nelecmp2sub(itt),2).eq.1)then
             do k=i3,iocc
           do j=1,ivir
                if(k.gt.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+2.0d0/(Evaldcsub(i3,ifrag)+Evaldcsub(k,ifrag) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,ifrag)-Evaldcsub(l+nelecmp2sub(itt)/2,ifrag)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                if(k.eq.i3)then
-                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(itt,i3)+Evaldcsub(itt,k) &
-                    -Evaldcsub(itt,j+nelecmp2sub(itt)/2)-Evaldcsub(itt,l+nelecmp2sub(itt)/2)) &
+                quick_qm_struct%EMP2=quick_qm_struct%EMP2+1.0d0/(Evaldcsub(i3,ifrag)+Evaldcsub(k,ifrag) &
+                    -Evaldcsub(j+nelecmp2sub(itt)/2,ifrag)-Evaldcsub(l+nelecmp2sub(itt)/2,ifrag)) &
        *orbmp2dcsub(k,j,l)*(2.0d0*orbmp2dc(k,j,l)-orbmp2dc(k,l,j))
                endif
                 enddo

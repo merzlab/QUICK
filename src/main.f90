@@ -6,7 +6,7 @@
 !       Regents of the University of California San Diego             !
 !                  & Michigan State University                        !
 !                      All Rights Reserved.                           !
-!                                                                     ! 
+!                                                                     !
 ! Copyright (C) 2022-2023 Merz lab                                    !
 ! Copyright (C) 2022-2023 Götz lab                                    !
 !                                                                     !
@@ -16,7 +16,7 @@
 !_____________________________________________________________________!
 
 !---------------------------------------------------------------------!
-! This module contains all one electron integral (oei) & oei gradient ! 
+! This module contains all one electron integral (oei) & oei gradient !
 ! code.                                                               !
 !---------------------------------------------------------------------!
 
@@ -47,6 +47,7 @@
     use quick_files_module, only: write_molden, set_quick_files, print_quick_io_file
     use quick_files_module, only: mfccXyzFileName, mfccRptXyzFileName
     use quick_mfcc_module, only: npmfcc, nmfccextra, nmfcccap, kxiaoconnect
+    use quick_divcon_module, only: np
     use quick_molsurface_module, only: generate_MKS_surfaces
 #if defined(GPU) || defined(MPIV_GPU)
     use quick_basis_module, only: quick_basis, aexp, cutprim, dcoeff, itype, &
@@ -143,10 +144,10 @@
 #if defined(MPIV)
     if (bMPI) call broadcast(quick_molspec,ierr)
 #endif
-   
+
     RECORD_TIME(timer_end%TInitialize)
     timer_cumer%TInitialize = timer_cumer%TInitialize + timer_end%TInitialize - timer_begin%TInitialize
-  
+
     ! Then do inital guess
     RECORD_TIME(timer_begin%TIniGuess)
 
@@ -214,6 +215,9 @@
     ! Assemble the MFCC guess now that the global basis exists. getMol is what
     ! fills matombases/matombasef, the global half of the index mapping the
     ! assembly needs; the fragment-local half came from the fragment SCFs.
+    ! Not for MFCCFRAG: no fragment SCF was run, so there are no converged
+    ! blocks to assemble, and with DNCFRAG this run stops before any SCF needs
+    ! a guess at all.
     if (quick_method%MFCC .and. master) call MFCC_initial_guess
 
     if (master .and. quick_method%writechk) then
@@ -235,13 +239,13 @@
       call gpu_upload_atom_and_chg(quick_molspec%iattype, quick_molspec%chg)
     endif
 #endif
-    
+
     ! Molden export
     ! initialize exporting
     if(write_molden .and. master) then
        call initializeExport(quick_molden, ierr)
     endif
-    
+
     !------------------------------------------------------------------
     ! 4. SCF single point calculation. DFT if wanted. If it is OPT job
     !    ignore this part and go to opt part. We will get variationally determined Energy.
@@ -343,7 +347,7 @@
 #ifdef MPIV
             SAFE_CALL(dl_find(ierr, master))   ! DLC
 #else
-            SAFE_CALL(dl_find(ierr, .true.)) 
+            SAFE_CALL(dl_find(ierr, .true.))
 #endif
         else
             SAFE_CALL(lopt(ierr))         ! Cartesian
@@ -369,7 +373,7 @@
             SAFE_CALL(cshell_gradient(ierr))
         endif
 
-        ! One electron properties (ESP, EField) 
+        ! One electron properties (ESP, EField)
         call compute_oeprop()
 
         if (master .and. quick_method%writechk) then

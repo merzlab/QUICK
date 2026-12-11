@@ -11,7 +11,8 @@ subroutine electdiisdc(jscf,ierr)
      use quick_constants_module, only: AU_TO_EV
      use quick_size_module, only: MIN_SCF
      use quick_divcon_module, only: np, nbasisdc, ODCSub, XDCSub, coDCSub, coDCSubtran, eValDCSub, &
-                                    ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp, nElecMP2Sub
+                                    ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp, nElecMP2Sub, &
+                                    mpi_dc_fragn, mpi_dc_frag, NNMax
      use quick_basis_module, only: nbasis
      use quick_method_module, only: quick_method, adjust_Cutoff
      use quick_molspec_module, only: quick_molspec
@@ -29,7 +30,7 @@ subroutine electdiisdc(jscf,ierr)
      use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
 #endif
 
-#ifdef CEW 
+#ifdef CEW
      use quick_cew_module, only : quick_cew
 #endif
 
@@ -82,7 +83,7 @@ subroutine electdiisdc(jscf,ierr)
    double precision, allocatable :: allerror(:,:,:), alloperator(:,:,:)
    ! DENSDIIS history bookkeeping (Pulay mixing on the density).
    integer :: ndd, islot, nddfinal
-   double precision,allocatable :: dcco(:,:), holddc(:,:),Xdcsubtemp(:,:)
+   double precision,allocatable :: dcco(:,:), holddc(:,:)
 
    logical templog1,templog2
    logical :: diisoff=.false.
@@ -97,6 +98,9 @@ subroutine electdiisdc(jscf,ierr)
    ! that dead branch is ever revived.
    integer :: natt, iDataFile
    character(len=80) :: dataFileName = ''
+   integer :: myrank, ifrag
+   ! TEMPORARY: checksums for the DBGDC diagnostic below. Delete with it.
+   double precision :: dbg_osum, dbg_odc, dbg_evl
 
    !---------------------------------------------------------------------------
    ! The purpose of this subroutine is to utilize Pulay's accelerated
@@ -164,8 +168,10 @@ subroutine electdiisdc(jscf,ierr)
      !-------------- END MPI / ALL NODE -----------
 #endif
 
+   myrank = 0
 #ifdef MPIV
      if (bMPI) then
+        myrank =quick_comm_rank
         ! dnc_scf_operator.f90's MPI_REDUCE of quick_qm_struct%o lands the
         ! fully-summed operator on master only (MPI_REDUCE, not Allreduce);
         ! every other rank is left holding its own local, partial
@@ -183,6 +189,8 @@ subroutine electdiisdc(jscf,ierr)
         call MPI_BCAST(quick_qm_struct%E,nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%integralCutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%primLimit,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+        ! Now Xdcsub has been distributed on each MPI process
+!        call MPI_BCAST(Xdcsub,np*NNMax*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BARRIER(quick_comm,quick_mpi_error)
      endif
 #endif
@@ -216,7 +224,7 @@ subroutine electdiisdc(jscf,ierr)
 !     c_zeta=7.5000000000D-01
 !     c_coords(1)=1.5000000000D+00
 !     c_coords(2)=2.5000000000D+00
-!     c_coords(3)=3.5000000000D+00  
+!     c_coords(3)=3.5000000000D+00
 !
 !     call computeLRI(c_coords,c_zeta,c_chg)
 !-----------------------------------------------
@@ -325,7 +333,7 @@ subroutine electdiisdc(jscf,ierr)
 !         write(filename,'(a,I0,a)')'1eint',itt,'.txt'
 !         call quick_open(iOneIntFile,filename,'U','F','R',.false.,ierr1)
 !         write(ioneintfile,'(" 1E INTEGRALS")')
-!         call PriSym(ioneintfile,nbasisdc(itt),Onedcsub(itt,:,:),'f14.8')
+!         call PriSym(ioneintfile,nbasisdc(itt),Onedcsub(:,:,itt),'f14.8')
 !      enddo
 !      close(ioneintfile)
 !      call quick_open(iTwoIntFile,TwoIntFileName,'U','F','R',.false.,ierr1)
@@ -344,7 +352,7 @@ subroutine electdiisdc(jscf,ierr)
 
    if (quick_method%debug)  call debug_SCF(jscf)
 
-   ! Terminate Operator timer 
+   ! Terminate Operator timer
    RECORD_TIME(timer_end%TOp)
    !------------- MASTER NODE -------------------------------
    if (master) then
@@ -585,6 +593,14 @@ if (.not.diisoff .and. .not.quick_method%densdiis) then
       RECORD_TIME(timer_end%TDII)
 
 endif
+   endif
+   ! if (master)
+
+#ifdef MPIV
+   if (bMPI) then
+      call MPI_BCAST(quick_qm_struct%o,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
+   endif
+#endif
 
       !-----------------------------------------------
       ! 8) Diagonalize the operator matrix to form a new density matrix.
@@ -596,16 +612,11 @@ endif
   ! subroutines and had different structure.
   ! Need to carefully think about how MPI can be implemented
   ! in new structure of the DnC code.
- 
+
          !--------------------------------------------
          ! Form extract subsystem operator from full system
          !--------------------------------------------
          call Odivided
-
-         !--------------------------------------------
-         ! recover basis number
-         !--------------------------------------------
-         nbasissave=nbasis
 
       !============================================
       ! Now begin to diag O of subsystems:
@@ -614,53 +625,55 @@ endif
 
       Ttmp=0.0d0
 
-      do itt = 1, np
+      allocate(holddc(NNMax,NNMax))
+      allocate(dcco(NNMax,NNMax))
+      allocate(VECtemp(NNMax,NNMax))
 
-
-         ! pass value for convience reason
-         nbasis=nbasisdc(itt)    ! basis set for fragment
-
-         allocate(Odcsubtemp(nbasisdc(itt),nbasisdc(itt)))
-         allocate(Xdcsubtemp(nbasisdc(itt),nbasisdc(itt)))
-         allocate(VECtemp(nbasisdc(itt),nbasisdc(itt)))
-         allocate(Vtemp(3,nbasisdc(itt)))
-         allocate(EVAL1temp(nbasisdc(itt)))
-         allocate(IDEGEN1temp(nbasisdc(itt)))
-         allocate(dcco(nbasisdc(itt),nbasisdc(itt)))
-         allocate(holddc(nbasisdc(itt),nbasisdc(itt)))
-
-         do I=1,nbasisdc(itt)
-            do J=1,nbasisdc(itt)
-               Odcsubtemp(I,J) = Odcsub(itt,I,J)
-               Xdcsubtemp(I,J) = Xdcsub(itt,I,J)
-            enddo
-         enddo
+#ifdef MPIV
+      ! Nothing to pre-zero or reduce here any more. eValDCSub and coDCSub are
+      ! allocated per rank (NNMax x nfrags) and the loop below fills every one
+      ! of this rank's entries, so each rank ends up with its own complete
+      ! local table. The zero-then-MPI_SUM dance that used to live here only
+      ! made sense while the arrays were global; with local indexing the sum
+      ! would be adding unrelated fragments together.
+      !
+      ! DC-MP2 still wants all np subsystems, which no rank has. That is
+      ! refused up front in inidivcon rather than papered over here.
+      do ifrag=1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
+      do itt=1,np
+         ifrag=itt
+#endif
+         !nbasis=nbasisdc(itt)    ! basis set for fragment
 
          NtempN=nbasisdc(itt)
 
 #if (defined(CUDA) || defined(CUDA_MPIV)) && !defined(HIP)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsubtemp, &
-                 NtempN, Xdcsubtemp, NtempN, 0.0d0, holddc,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
+                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, holddc, NtempN, 0.0d0, Odcsubtemp,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
 
 #elif defined HIP || defined HIP_MPIV
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsubtemp, &
-                 NtempN, Xdcsubtemp, NtempN, 0.0d0, holddc,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
+                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
 
-           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, holddc, NtempN, 0.0d0, Odcsubtemp,NtempN)
+           call GPU_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
 
 #else
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsubtemp, &
-                 NtempN, Xdcsubtemp, NtempN, 0.0d0, holddc,NtempN)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Odcsub(1,1,ifrag), &
+                 NNMax, Xdcsub(1,1,ifrag), NNMax, 0.0d0, holddc,NNMax)
 
-           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, holddc, NtempN, 0.0d0, Odcsubtemp,NtempN)
+           call DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
+                 NNMax, holddc, NNMax, 0.0d0, Odcsub(1,1,ifrag),NNMax)
 #endif
+
+
            ! Now diagonalize the operator matrix. MAT_DIAG is the architecture
            ! agnostic wrapper; it dispatches to MAGMA/rocSOLVER/LAPACK as
            ! appropriate for the current build.
@@ -682,55 +695,53 @@ endif
            ! it, since the fused kernel never did the first DGEMM either).
            ! Fixed by giving CUDA the same explicit two-DGEMM + MAT_DIAG
            ! sequence already used (and already test-covered) by HIP/CPU.
+           ! Reads this fragment's block of ODCSub in place (LDA = NNMax, order
+           ! NtempN) and writes the eigenvalues straight into column itt of
+           ! eValDCSub, which is contiguous now that it is (NNMax,np). The
+           ! staging copies into Odcsubtemp and EVAL1temp that used to bracket
+           ! this call are gone: ODCSub already holds the transformed operator
+           ! from the second DGEMM above, and MAT_DIAG takes A as intent(in),
+           ! so copying it out again afterwards was writing back what was
+           ! already there.
            RECORD_TIME(timer_begin%TDiag)
-           call MAT_DIAG(Odcsubtemp, NtempN, NtempN, EVAL1temp, VECtemp)
+           call MAT_DIAG(Odcsub(1,1,ifrag), NNMax, NtempN, eValDCSub(1,ifrag), VECtemp)
            RECORD_TIME(timer_end%TDiag)
 
          Ttmp=Ttmp+timer_end%TDiag-timer_begin%TDiag
          timer_cumer%TDiag=timer_cumer%TDiag+timer_end%TDiag-timer_begin%TDiag   ! Global dc diag time
-
-         do I=1,nbasisdc(itt)
-            do J=1,nbasisdc(itt)
-               Odcsub(itt,I,J) = Odcsubtemp(I,J)
-            enddo
-            evaldcsub(itt,I)= EVAL1temp(I)
-         enddo
 
          !---------------------------------------------
          ! Calculate C = XC' and form a new density matrix.
          ! The C' is from the above diagonalization.
          !---------------------------------------------
 
-           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsubtemp, &
-                 NtempN, VECtemp, NtempN, 0.0d0, dcco,NtempN)
+           ! VECtemp's leading dimension is NNMax now that MAT_DIAG writes it
+           ! with LDA = NNMax, so LDB must follow.
+           call MAT_DGEMM ('n', 'n', NtempN, NtempN, NtempN, 1.0d0, Xdcsub(1,1,ifrag), &
+                 NNMax, VECtemp, NNMax, 0.0d0, dcco,NNMax)
 
          do I=1,nbasisdc(itt)
             do J=1,nbasisdc(itt)
-               codcsub(I,J,itt)=dcco(I,J)
-               codcsubtran(I,J,itt)=dcco(I,J)
+               codcsub(I,J,ifrag)=dcco(I,J)
+               codcsubtran(I,J,ifrag)=dcco(I,J)
             enddo
          enddo
-
-         if (allocated(Odcsubtemp)) deallocate(Odcsubtemp)
-         if (allocated(Xdcsubtemp)) deallocate(Xdcsubtemp)
-         if (allocated(VECtemp)) deallocate(VECtemp)
-         if (allocated(Vtemp)) deallocate(Vtemp)
-         if (allocated(EVAL1temp)) deallocate(EVAL1temp)
-         if (allocated(IDEGEN1temp)) deallocate(IDEGEN1temp)
-         if (allocated(dcco)) deallocate(dcco)
-         if (allocated(holddc)) deallocate(holddc)
       enddo
+      if (allocated(holddc)) deallocate(holddc)
+      if (allocated(dcco)) deallocate(dcco)
+      if (allocated(VECtemp)) deallocate(VECtemp)
 
       quick_scratch%hold(:,:) = quick_qm_struct%dense(:,:)
 
-      nbasis=nbasissave
+      !nbasis=nbasissave
       !--------------------------------------------
       ! Next step is to calculate fermi energy and renormalize
       ! the density matrix
       !--------------------------------------------
 
-      call fermiSCF(efermi,jscf,fermi_ok)
+   call fermiSCF(efermi,jscf,fermi_ok)
 
+   if (master) then
       ! A failed Fermi search past the initial cycles means the density matrix is
       ! not converging onto the right electron count. Stop rather than iterate on
       ! a meaningless density; ALLOW_BAD_SCF overrides, as it does elsewhere.
@@ -824,6 +835,7 @@ endif
       tmp = quick_method%integralCutoff
       call adjust_cutoff(PRMS,PCHANGE,quick_method,ierr)  !from quick_method_module
    endif
+   ! end if (master)
 
       !------ MPI/ALL NODES --------------------------------------------
       RECORD_TIME(timer_end%TSCF)
@@ -836,15 +848,27 @@ endif
       ! The assigment of nelecmp2sub is essential for correct work
       ! of DC-MP2 calculations
       if(quick_method%MP2)then
-         do itt=1,np
+#ifdef MPIV
+      nelecmp2sub(:)=0
+      do ifrag=1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
+      do itt=1,np
+         ifrag=itt
+#endif
             natt=0
             do k=1,nbasisdc(itt)
-               if (evaldcsub(itt,k).lt.efermi(1)) then
+               if (evaldcsub(k,ifrag).lt.efermi(1)) then
                   natt=natt+1
                endif
             enddo
             nelecmp2sub(itt)=natt*2
          enddo
+#ifdef MPIV
+      if (bMPI) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, nelecmp2sub, np, mpi_integer, MPI_SUM, quick_comm, IERROR)
+      endif
+#endif
       endif
 
 
@@ -908,7 +932,7 @@ endif
                (quick_qm_struct%E((quick_molspec%nelec/2)+1) - quick_qm_struct%E(quick_molspec%nelec/2))*AU_TO_EV
          diisdone=.true.
          quick_method%scf_conv=.true.
-     
+
 !         if (quick_method%QCint) then
 !            do itt=1, np
 !               write(filename,'(a,I0,a)')'coeff',itt,'.txt'
@@ -938,7 +962,7 @@ endif
       endif
 
       if(quick_method%dcmp2only) then
-         diisdone=.true. 
+         diisdone=.true.
          quick_method%scf_conv=.true.
       endif
 
@@ -1002,13 +1026,18 @@ end subroutine electdiisdc
 !
 !
 subroutine fermiSCF(efermi,jscf,fermi_ok)
-   use quick_divcon_module, only: np, dcsubn, dcsub, nbasisdc, eValDCSub, PDCSub, PDCSubtran, coDCSubtran, &
-                                   coDCSub, DCLogic, invDCOverlap
+   use quick_divcon_module, only: np, NNMax, dcsubn, dcsub, nbasisdc, eValDCSub, PDCSub, PDCSubtran, coDCSubtran, &
+                                   coDCSub, DCLogic, invDCOverlap, mpi_dc_fragn, mpi_dc_frag
    use quick_basis_module, only: quick_basis, nbasis
    use quick_method_module, only: quick_method
    use quick_molspec_module, only: quick_molspec
    use quick_calculated_module, only: quick_qm_struct
    use quick_files_module, only: iOutFile
+   use quick_mpi_module, only: bMPI, master
+#if defined(MPIV)
+   use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
+   use mpi
+#endif
    implicit none
    logical fermidone
    integer jscf
@@ -1025,6 +1054,27 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    integer :: i, ii, iblockatom, imax, imin, itemp, itt, ittmax, ittmin, j, &
               jblockatom, jj, jtemp, jtt, jtt2, k, kstart1, kstart2, maxit, niter
 
+   ! Ef-independent weights of the factorized electron count, and the
+   ! per-subsystem scratch used to build them. See the block below.
+   double precision, allocatable :: gksub(:,:), aloc(:,:), bloc(:,:), cloc(:,:)
+   double precision :: wocc
+   integer :: nnmaxl, ntt, alloc_stat, myrank, ierror, ifrag
+   ! (value,index) pairs for the MINLOC/MAXLOC reduction of the Fermi bracket.
+   double precision :: ebuf_in(2), ebuf_out(2)
+
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+      call MPI_BCAST(quick_qm_struct%s,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
+!     already on each process
+!      call MPI_BCAST(eValDCSub,np*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
+!      call MPI_BCAST(coDCSub,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
+!      call MPI_BCAST(coDCSubtran,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
+      call MPI_BARRIER(quick_comm,quick_mpi_error)
+   endif
+#endif
+
    ! Boltzmann constant in eV/Kelvin:
    boltz = 8.617335408d0*0.00001d0/27.2116d0
    tempk=1000.0d0
@@ -1032,7 +1082,6 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    etoler = 1.0d-8
    maxit = 100
    elecs=quick_molspec%nelec
-
 
    ! Determine the observed range of eigenvalues for all subsystems.
    ! This must run for np == 1 as well. Fragment elimination legitimately
@@ -1049,19 +1098,51 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! genuinely broken operator.
    ittmin = 0
    ittmax = 0
+   ! Scanned over this rank's own subsystems only, because the diagonalization
+   ! in electdiisdc is split across ranks and eValDCSub holds valid entries
+   ! only for the fragments this rank solved. The two ends are reduced below.
+   ! Running this as do itt=1,np instead reads other ranks' stale (or on the
+   ! first cycle uninitialised) eigenvalues into the bracket, which is silent:
+   ! the bisection still converges, just onto the wrong Fermi level.
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
    do itt=1,np
+      ifrag=itt
+#endif
       imin = 1!nelecdcsub(itt)/2
       imax = nbasisdc(itt)!nelecdcsub(itt)/2+1
 !      if(mod(nelecdcsub(itt),2).eq.1)imax = nelecdcsub(itt)/2+2
-      if (evaldcsub(itt,imin) .lt. emin) then
-         emin = evaldcsub(itt,imin)
+      if (evaldcsub(imin,ifrag) .lt. emin) then
+         emin = evaldcsub(imin,ifrag)
          ittmin = itt
       endif
-      if (evaldcsub(itt,imax) .gt. emax) then
-         emax = evaldcsub(itt,imax)
+      if (evaldcsub(imax,ifrag) .gt. emax) then
+         emax = evaldcsub(imax,ifrag)
          ittmax = itt
       endif
    enddo
+
+#ifdef MPIV
+   if (bMPI) then
+      ! MINLOC/MAXLOC rather than plain MIN/MAX so the subsystem index that
+      ! owns each end survives the reduction -- that index is the whole point
+      ! of the implausible-eigenvalue warning below, and a rank-local one
+      ! would name a fragment that is not the global extremum.
+      ebuf_in(1) = emin
+      ebuf_in(2) = dble(ittmin)
+      call MPI_ALLREDUCE(ebuf_in, ebuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MINLOC, quick_comm, IERROR)
+      emin   = ebuf_out(1)
+      ittmin = nint(ebuf_out(2))
+
+      ebuf_in(1) = emax
+      ebuf_in(2) = dble(ittmax)
+      call MPI_ALLREDUCE(ebuf_in, ebuf_out, 1, MPI_2DOUBLE_PRECISION, MPI_MAXLOC, quick_comm, IERROR)
+      emax   = ebuf_out(1)
+      ittmax = nint(ebuf_out(2))
+   endif
+#endif
 
    ! A valence basis cannot produce orbital energies of this size. In STO-3G the
    ! deepest core is about -90 Hartree (sulfur 1s) and the highest virtual only a
@@ -1070,17 +1151,19 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! subsystem named, turns a run that merely fails to converge into one that
    ! points at the block to look at.
    if (emax .gt. 10.0d0 .or. emin .lt. -200.0d0) then
-      call PrtWrn(iOutFile,'A divide and conquer subsystem returned implausible orbital energies.')
-      write(ioutfile,'("|          highest eigenvalue ",es16.8," in subsystem ",i6, &
-            &" (",i6," basis functions)")') emax, ittmax, nbasisdc(max(ittmax,1))
-      write(ioutfile,'("|          lowest  eigenvalue ",es16.8," in subsystem ",i6, &
-            &" (",i6," basis functions)")') emin, ittmin, nbasisdc(max(ittmin,1))
-      write(ioutfile,'("|          The Fermi level is bracketed by these, so it cannot come out")')
-      write(ioutfile,'("|          sane either, and the assembled density will not be meaningful.")')
-      write(ioutfile,'("|          Suspect the per-subsystem diagonalization or the operator it")')
-      write(ioutfile,'("|          was handed, not the Fermi search below.")')
-      write(ioutfile,'(a)')
-      call flush(ioutfile)
+      if (master) then
+         call PrtWrn(iOutFile,'A divide and conquer subsystem returned implausible orbital energies.')
+         write(ioutfile,'("|          highest eigenvalue ",es16.8," in subsystem ",i6, &
+               &" (",i6," basis functions)")') emax, ittmax, nbasisdc(max(ittmax,1))
+         write(ioutfile,'("|          lowest  eigenvalue ",es16.8," in subsystem ",i6, &
+               &" (",i6," basis functions)")') emin, ittmin, nbasisdc(max(ittmin,1))
+         write(ioutfile,'("|          The Fermi level is bracketed by these, so it cannot come out")')
+         write(ioutfile,'("|          sane either, and the assembled density will not be meaningful.")')
+         write(ioutfile,'("|          Suspect the per-subsystem diagonalization or the operator it")')
+         write(ioutfile,'("|          was handed, not the Fermi search below.")')
+         write(ioutfile,'(a)')
+         call flush(ioutfile)
+      endif
    endif
 
    ! Use a bisection technique to determine the fermi energy.
@@ -1089,41 +1172,142 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    niter = 0
    fermidone = .false.
 
+   ! Occupation of a fully filled subsystem orbital.
+   if (quick_method%UNRST) then
+      wocc = 1.0d0
+   else
+      wocc = 2.0d0
+   endif
+
+   !------------------------------------------------------------------
+   ! Precompute the Ef-independent weights g_K of the electron count.
+   !
+   ! The quantity the bisection drives to nelec is Tr(PS), and it factorizes
+   ! exactly. Writing A for the partition-weighted overlap expressed in one
+   ! subsystem's own numbering,
+   !
+   !     A^k_IJ = invdcoverlap(atom_I,atom_J) * S(I_global,J_global)  (dclogic=0)
+   !            = 0                                                   (otherwise)
+   !
+   ! the assembled density satisfies
+   !
+   !     Tr(PS) = sum_k sum_K  w f(eps^k_K - Ef) g^k_K
+   !     g^k_K  = sum_IJ A^k_IJ C^k_IK C^k_JK  =  C^k(:,K)^T A^k C^k(:,K)
+   !
+   ! and g^k_K carries no Ef dependence. So the Fermi search becomes a scalar
+   ! root find costing O(total MOs) per step, instead of rebuilding every
+   ! subsystem density and taking an O(nbasis^2) trace on every step. The
+   ! density is assembled once, after Ef has converged, by the block that
+   ! follows the loop.
+   !
+   ! This is the same sum grouped differently, not an approximation. The
+   ! |f| >= 1e-11 screen is applied here as well, so the count the search
+   ! converges on is the one the assembled density actually holds.
+   !
+   ! COdcsub and COdcsubtran are the same matrix: both are assigned dcco at
+   ! the subsystem diagonalization above and nothing else ever writes them,
+   ! which is what makes Pdcsub symmetric and lets one of them stand for both
+   ! here. If that ever stops being true, this factorization needs revisiting
+   ! and not just renaming.
+   !------------------------------------------------------------------
+
+   nnmaxl = 0
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+#endif
+      nnmaxl = max(nnmaxl,nbasisdc(itt))
+   enddo
+
+#ifdef MPIV
+   allocate(gksub(nnmaxl, mpi_dc_fragn(myrank)))
+#else
+   allocate(gksub(nnmaxl, np))
+#endif
+   allocate(aloc(nnmaxl,nnmaxl), bloc(nnmaxl,nnmaxl), &
+            cloc(nnmaxl,nnmaxl), stat=alloc_stat)
+   if (alloc_stat /= 0) then
+      call PrtErr(iOutFile,'fermiSCF could not allocate the Fermi search weights.')
+      write(ioutfile,'("          subsystems = ",i8,", largest subsystem = ",i8)') np, nnmaxl
+      ! A multi-array allocate that fails may still have taken some of them,
+      ! and this routine is re-entered every SCF cycle, so release whatever
+      ! did get through rather than leaking it once per cycle.
+      if (allocated(gksub)) deallocate(gksub)
+      if (allocated(aloc))  deallocate(aloc)
+      if (allocated(bloc))  deallocate(bloc)
+      if (allocated(cloc))  deallocate(cloc)
+      fermi_ok = .false.
+      return
+   endif
+
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
+      ntt = nbasisdc(itt)
+
+      ! Build A. Deliberately the same loop nest, the same Kstart bookkeeping
+      ! and the same dclogic mask as the density assembly further down, so the
+      ! local-to-global index mapping is identical by construction rather than
+      ! by a second, independently written derivation of it.
+      aloc(1:ntt,1:ntt) = 0.0d0
+      Kstart1=0
+      do jtt=1,dcsubn(itt)
+         Iblockatom=dcsub(itt,jtt)
+         do itemp=quick_basis%first_basis_function(Iblockatom),quick_basis%last_basis_function(Iblockatom)
+            Kstart2=0
+            do jtt2=1,dcsubn(itt)
+               Jblockatom=dcsub(itt,jtt2)
+               if(dclogic(itt,jtt,jtt2).eq.0)then
+                  do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
+                     i = Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1
+                     j = Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1
+                     aloc(i,j) = aloc(i,j) &
+                           + invdcoverlap(Iblockatom,Jblockatom)*quick_qm_struct%s(itemp,jtemp)
+                  enddo
+               endif
+               Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1
+            enddo
+         enddo
+         Kstart1=Kstart1+quick_basis%last_basis_function(Iblockatom)-quick_basis%first_basis_function(Iblockatom)+1
+      enddo
+
+      ! g^k_K = sum_I C_IK (A C)_IK, one DGEMM plus an O(n^2) contraction.
+      cloc(1:ntt,1:ntt) = COdcsub(1:ntt,1:ntt,ifrag)
+      call MAT_DGEMM('n','n',ntt,ntt,ntt,1.0d0,aloc,nnmaxl,cloc,nnmaxl,0.0d0,bloc,nnmaxl)
+      do K=1,ntt
+         temp1=0.0d0
+         do I=1,ntt
+            temp1=temp1+cloc(I,K)*bloc(I,K)
+         enddo
+         gksub(k,ifrag)=temp1
+      enddo
+   enddo
+
    ! Use iteriation method to calculate fermi energy
    do while ((niter .le. maxit).and.(.not.fermidone))
 
       efermi(1) = (emax + emin)/2.0d0
 
-      ! Set fermi occupation numbers and use the sum of weighted squared
-      ! eigenvector coefficients evecsq to get the number of electrons.
+      ! Set fermi occupation numbers and contract them with the precomputed
+      ! weights to get the number of electrons.
       niter = niter + 1
-      etotal = 0.0d0
 
-      do ii=1,nbasis
-         do jj=1,nbasis
-            quick_qm_struct%dense(ii,jj)=0.0d0
-         enddo
-      enddo
-
-      !--------------------------------------------
-      ! Now Begin to transfer DENSE of subsystem to full system
-      ! Puv(a)=2puv*sigma(fb(Ef-ei)*Cui(sub a)*Cvi(sub a)
-      ! where puv is partion matrix=1,1/2 or 0
-      ! fb is Fermi function
-      ! Ef is the eigen energy
-      ! Ei is Fermi energy which is unknow but can be get from normlization constraint
-      !--------------------------------------------
-
+      temp = 0.0d0
+#ifdef MPIV
+      do ifrag=1, mpi_dc_fragn(myrank)
+         itt = mpi_dc_frag(myrank, ifrag)
+#else
       do itt=1,np
-         do I=1,nbasisdc(itt)
-            do J=1,nbasisdc(itt)
-               Pdcsubtran(I,J,itt)=0.0d0
-            enddo
-         enddo
-      enddo
-      do itt=1,np
+         ifrag = itt
+#endif
          do K=1,nbasisdc(itt)
-            deltae = evaldcsub(itt,K) - efermi(1)
+            deltae = evaldcsub(k,ifrag) - efermi(1)
             arg = betah*deltae
             ! Fermi Function part
             if(arg > 25.0d0)then
@@ -1135,72 +1319,16 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
             endif
 
             if(dabs(fermitemp).ge.0.00000000001d0)then
-               do I=1,nbasisdc(itt)
-                  if (quick_method%UNRST) then
-                     temp1=COdcsub(I,K,itt)*fermitemp
-                  else
-                     temp1=COdcsub(I,K,itt)*fermitemp*2.0d0
-                  endif
-                  do J=I,nbasisdc(itt)
-                     temp2=COdcsubtran(J,K,itt)
-                     DENSEJI=temp1*temp2
-                     Pdcsubtran(J,I,itt)=Pdcsubtran(J,I,itt)+DENSEJI
-                  enddo
-               enddo
+               temp = temp + wocc*fermitemp*gksub(k,ifrag)
             endif
          enddo
       enddo
 
-      ! And Puv are symmatry
-      do itt=1,np
-         do I=1,nbasisdc(itt)
-            do J=I,nbasisdc(itt)
-               Pdcsub(itt,I,J)=Pdcsubtran(J,I,itt)
-               Pdcsub(itt,J,I)=Pdcsub(itt,I,J)
-            enddo
-         enddo
-      enddo
-
-      !------------------------------------------------
-      ! At this step, now we have Density matrix for subsystems for this cycle
-      ! What we want to do is to transfer them to full-system density matrix
-      !------------------------------------------------
-      ! Xiao HE reconsider buffer area 07/17/2008
-      do itt=1,np
-         Kstart1=0
-         do jtt=1,dcsubn(itt)
-            Iblockatom=dcsub(itt,jtt)
-            do itemp=quick_basis%first_basis_function(Iblockatom),quick_basis%last_basis_function(Iblockatom)
-               Kstart2=0
-               do jtt2=1,dcsubn(itt)
-                  Jblockatom=dcsub(itt,jtt2)
-                  if(dclogic(itt,jtt,jtt2).eq.0)then
-                     do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
-                        quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
-                              invdcoverlap(Iblockatom,Jblockatom)* &
-                              Pdcsub(itt,Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
-                              Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1)
-                     enddo
-                  endif
-                  Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1
-               enddo
-            enddo
-            Kstart1=Kstart1+quick_basis%last_basis_function(Iblockatom)-quick_basis%first_basis_function(Iblockatom)+1
-         enddo
-      enddo
-
-      !------------------------------------------------
-      ! The accuracy of this step is depend on the fermi energy with under normalization constraint
-      ! Now calculate normalization and compare with no. of elections to rule the accurate of fermi energy
-      !------------------------------------------------
-
-      temp=0.0d0
-      do i=1,nbasis
-         do j=1,nbasis
-            temp=temp+quick_qm_struct%dense(j,i)*quick_qm_struct%s(j,i)
-         enddo
-      enddo
-
+#ifdef MPIV
+      if (bMPI) then
+         call MPI_ALLREDUCE(MPI_IN_PLACE, temp, 1, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+      endif
+#endif
       diff = abs(temp - elecs)
 
       !------------------------------------------------
@@ -1216,9 +1344,157 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
          emax = efermi(1)
       endif
 
-
       if(diff < etoler) fermidone=.true.
    enddo
+
+   deallocate(gksub, aloc, bloc, cloc)
+
+   !------------------------------------------------------------------
+   ! Assemble the density once, at the converged Ef. This is what the old
+   ! loop left behind on its final pass, so Pdcsubtran, Pdcsub and dense all
+   ! still hold exactly what the rest of the SCF reads.
+   !------------------------------------------------------------------
+   etotal = 0.0d0
+
+   do ii=1,nbasis
+      do jj=1,nbasis
+         quick_qm_struct%dense(ii,jj)=0.0d0
+      enddo
+   enddo
+
+   !--------------------------------------------
+   ! Now Begin to transfer DENSE of subsystem to full system
+   ! Puv(a)=2puv*sigma(fb(Ef-ei)*Cui(sub a)*Cvi(sub a)
+   ! where puv is partion matrix=1,1/2 or 0
+   ! fb is Fermi function
+   ! Ef is the eigen energy
+   ! Ei is Fermi energy which is unknow but can be get from normlization constraint
+   !--------------------------------------------
+
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
+      do I=1,nbasisdc(itt)
+         do J=1,nbasisdc(itt)
+            Pdcsubtran(I,J,ifrag)=0.0d0
+         enddo
+      enddo
+   enddo
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
+      do K=1,nbasisdc(itt)
+         deltae = evaldcsub(K,ifrag) - efermi(1)
+         arg = betah*deltae
+         ! Fermi Function part
+         if(arg > 25.0d0)then
+            fermitemp = 0.0d0
+            elseif(arg < -25.0d0)then
+            fermitemp = 1.0d0
+         else
+            fermitemp = 1.0d0/(1.0d0 + exp(arg))
+         endif
+
+         if(dabs(fermitemp).ge.0.00000000001d0)then
+            do I=1,nbasisdc(itt)
+               if (quick_method%UNRST) then
+                  temp1=COdcsub(I,K,ifrag)*fermitemp
+               else
+                  temp1=COdcsub(I,K,ifrag)*fermitemp*2.0d0
+               endif
+               do J=I,nbasisdc(itt)
+                  temp2=COdcsubtran(J,K,ifrag)
+                  DENSEJI=temp1*temp2
+                  Pdcsubtran(J,I,ifrag)=Pdcsubtran(J,I,ifrag)+DENSEJI
+               enddo
+            enddo
+         endif
+      enddo
+   enddo
+
+   ! And Puv are symmatry
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
+      do I=1,nbasisdc(itt)
+         do J=I,nbasisdc(itt)
+            Pdcsub(I,J,ifrag)=Pdcsubtran(J,I,ifrag)
+            Pdcsub(J,I,ifrag)=Pdcsub(I,J,ifrag)
+         enddo
+      enddo
+   enddo
+
+   !------------------------------------------------
+   ! At this step, now we have Density matrix for subsystems for this cycle
+   ! What we want to do is to transfer them to full-system density matrix
+   !------------------------------------------------
+   ! Xiao HE reconsider buffer area 07/17/2008
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
+      Kstart1=0
+      do jtt=1,dcsubn(itt)
+         Iblockatom=dcsub(itt,jtt)
+         do itemp=quick_basis%first_basis_function(Iblockatom),quick_basis%last_basis_function(Iblockatom)
+            Kstart2=0
+            do jtt2=1,dcsubn(itt)
+               Jblockatom=dcsub(itt,jtt2)
+               if(dclogic(itt,jtt,jtt2).eq.0)then
+                  do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
+                     quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
+                           invdcoverlap(Iblockatom,Jblockatom)* &
+                           Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
+                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,ifrag)
+                  enddo
+               endif
+               Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1
+            enddo
+         enddo
+         Kstart1=Kstart1+quick_basis%last_basis_function(Iblockatom)-quick_basis%first_basis_function(Iblockatom)+1
+      enddo
+   enddo
+
+
+   !------------------------------------------------
+   ! The accuracy of this step is depend on the fermi energy with under normalization constraint
+   ! Now calculate normalization and compare with no. of elections to rule the accurate of fermi energy
+   !------------------------------------------------
+   ! Measured once, from the density that was actually assembled, rather than
+   ! carried over from the factorized count that drove the search. The two are
+   ! the same sum and must agree, so taking the verdict from the density means
+   ! a mistake in the g_K index mapping surfaces as a loud "did not converge"
+   ! below instead of a quietly wrong density.
+#ifdef MPIV
+   if (bMPI) then
+     call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%dense, nbasis*nbasis, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+   endif
+#endif
+
+   temp=0.0d0
+   do i=1,nbasis
+      do j=1,nbasis
+         temp=temp+quick_qm_struct%dense(j,i)*quick_qm_struct%s(j,i)
+      enddo
+   enddo
+
+   diff = abs(temp - elecs)
+   fermidone = (diff < etoler)
 
    ! Report whether the normalization constraint was satisfied. Failure is not
    ! unusual on the first couple of SCF cycles and usually clears by itself, but
@@ -1227,25 +1503,26 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    ! it must not report such a cycle as converged.
    fermi_ok = fermidone
 
-   if (.not.fermidone) then
-      write(ioutfile,'(" WARNING: Fermi level search did not converge in ",i4," cycles.")') niter
-      write(ioutfile,'("          electrons expected  = ",f16.8)') dble(elecs)
-      write(ioutfile,'("          electrons recovered = ",f16.8)') temp
-      write(ioutfile,'("          E(Fermi)            = ",es16.8)') efermi(1)
-      write(ioutfile,'("          search bracket      = [",es16.8,",",es16.8,"]")') emin,emax
-      write(ioutfile,'("          The density matrix does not hold the correct number of")')
-      write(ioutfile,'("          electrons. Results from this cycle are not meaningful.")')
+   if (master) then
+      if (.not.fermidone) then
+         write(ioutfile,'(" WARNING: Fermi level search did not converge in ",i4," cycles.")') niter
+         write(ioutfile,'("          electrons expected  = ",f16.8)') dble(elecs)
+         write(ioutfile,'("          electrons recovered = ",f16.8)') temp
+         write(ioutfile,'("          E(Fermi)            = ",es16.8)') efermi(1)
+         write(ioutfile,'("          search bracket      = [",es16.8,",",es16.8,"]")') emin,emax
+         write(ioutfile,'("          The density matrix does not hold the correct number of")')
+         write(ioutfile,'("          electrons. Results from this cycle are not meaningful.")')
+      endif
+
+      ! At this point we get the fermi energy (Ei) and store for next cycle.
+      ! es16.8 rather than f12.7: a diverged search overflows a fixed-width field
+      ! and prints only asterisks, which hides the very number needed to debug it.
+      ! Deliberately left as it was: this exact line appears in the saved outputs of
+      ! the DIVCON regression tests. The bracket that confines the Fermi level is
+      ! reported by the implausible-eigenvalue warning above instead, which costs
+      ! nothing on a healthy run and says everything on a broken one.
+      write (ioutfile,'("E(Fermi)    = ",es16.8,"  AFTER ",i3, " N.C. Cycles")') efermi(1),niter
+      call flush(ioutfile)
    endif
-
-   ! At this point we get the fermi energy (Ei) and store for next cycle.
-   ! es16.8 rather than f12.7: a diverged search overflows a fixed-width field
-   ! and prints only asterisks, which hides the very number needed to debug it.
-   ! Deliberately left as it was: this exact line appears in the saved outputs of
-   ! the DIVCON regression tests. The bracket that confines the Fermi level is
-   ! reported by the implausible-eigenvalue warning above instead, which costs
-   ! nothing on a healthy run and says everything on a broken one.
-   write (ioutfile,'("E(Fermi)    = ",es16.8,"  AFTER ",i3, " N.C. Cycles")') efermi(1),niter
-
-   call flush(ioutfile)
 
 end subroutine fermiSCF

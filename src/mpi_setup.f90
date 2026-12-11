@@ -26,9 +26,9 @@
       endif
 
       call MPI_GET_PROCESSOR_NAME(pname, namelen, quick_mpi_error)
-    
+
       if (.not. allocated(QUICK_MPI_STATUS)) allocate(QUICK_MPI_STATUS(MPI_STATUS_SIZE))
-    
+
       if (quick_comm_rank.eq.0) then
         master = .true.
       else
@@ -37,14 +37,14 @@
     else
       master = .true.
     endif
-    
+
     call mpi_setup_timer
-    
+
     end subroutine
-    
+
 
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-! Setup Job specs   
+! Setup Job specs
 ! Yipu Miao 08/03/2010
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 !
@@ -63,8 +63,8 @@
 
      implicit none
 
-    integer, intent(inout) :: ierr   
-    
+    integer, intent(inout) :: ierr
+
     call Broadcast(quick_method,ierr)
     call MPI_BCAST(natom,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_molspec%nextpoint,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -116,7 +116,7 @@
     end
 
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-! Setup Mol specs part 1    
+! Setup Mol specs part 1
 ! Yipu Miao 08/03/2010
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 !
@@ -130,7 +130,7 @@
 
     integer, intent(inout) :: ierr
 
-    integer :: i    
+    integer :: i
 
     ! mols specs
     call Broadcast(quick_molspec,ierr)
@@ -164,7 +164,7 @@
       call MPI_BCAST(eta,nprim,mpi_double_precision,0,quick_comm,quick_mpi_error)
     endif
 
-! SEDFT Parameters  
+! SEDFT Parameters
     if (quick_method%SEDFT) then
       call MPI_BCAST(At1prm,3*3*3*84,mpi_double_precision,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(bndprm,3*3*3*84,mpi_double_precision,0,quick_comm,quick_mpi_error) ! bndprm not defined
@@ -173,7 +173,7 @@
 
 
     subroutine mpi_bcast_grid_vars
-      use quick_gridpoints_module, only: RGRID, RWT 
+      use quick_gridpoints_module, only: RGRID, RWT
       use quick_size_module, only: MAXRADGRID
       use quick_mpi_module, only: quick_comm, quick_mpi_error
       use mpi
@@ -182,7 +182,7 @@
 
       call MPI_BCAST(RGRID,MAXRADGRID,mpi_double_precision,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(RWT,MAXRADGRID,mpi_double_precision,0,quick_comm,quick_mpi_error)
-    end subroutine mpi_bcast_grid_vars   
+    end subroutine mpi_bcast_grid_vars
 
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ! Setup Mol Basis
@@ -198,7 +198,7 @@
     use mpi
 
     implicit none
-    
+
     integer :: i, j
 
     call MPI_BCAST(jshell,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -206,13 +206,13 @@
     call MPI_BCAST(nshell,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(nprim,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(nbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
-    
+
     call MPI_BCAST(quick_basis%kshell,93,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%ktype,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%katom,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%kstart,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%kprim,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
-    
+
     call MPI_BCAST(quick_basis%Qnumber,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%Qstart,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%Qfinal,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -220,13 +220,13 @@
     call MPI_BCAST(quick_basis%Qfbasis,nshell*4,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%ksumtype,nshell+1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%cons,nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
-    
+
     if (quick_method%ecp) then
         call MPI_BCAST(kmin,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(kmax,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(ktypecp,nshell,mpi_integer,0,quick_comm,quick_mpi_error)
     endif
-    
+
 !    call MPI_BCAST(aexp,nprim,mpi_double_precision,0,quick_comm,quick_mpi_error)
 !    call MPI_BCAST(gcs,nprim,mpi_double_precision,0,quick_comm,quick_mpi_error)
 !    call MPI_BCAST(quick_basis%gccoeff,6*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
@@ -246,18 +246,18 @@
     call MPI_BCAST(itype,3*nbasis,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%ncenter,nbasis,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(ncontract,nbasis,mpi_integer,0,quick_comm,quick_mpi_error)
-    
+
 !    call MPI_BCAST(maxcontract,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(aexp,maxcontract*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(dcoeff,maxcontract*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
-    
+
     call MPI_BCAST(quick_basis%first_basis_function,natom,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(quick_basis%last_basis_function,natom,mpi_integer,0,quick_comm,quick_mpi_error)
     end subroutine mpi_setup_basis
 
 
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
-! Setup iniDivCon specs 
+! Setup iniDivCon specs
 ! Yipu Miao 08/03/2010
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 !
@@ -275,7 +275,7 @@
      implicit none
 
     integer natomt,i,k1,k2,j,k,tempinteger,tempinteger2
-    
+
     call MPI_BCAST(kshells,natomt,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(kshellf,natomt,mpi_integer,0,quick_comm,quick_mpi_error)
     ! dcconnect exists only with the dense tables (not for pair-list-only
@@ -285,7 +285,7 @@
     ! truncates the count to a 4-byte C int regardless.
     if (allocated(dcconnect)) call mpi_bcast_int_chunked(dcconnect(1,1), int(jshell,kind=8)*int(jshell,kind=8), &
           0, quick_comm, quick_mpi_error)
-    
+
     call MPI_BCAST(np,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(npsaved,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(NNmax,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -321,7 +321,7 @@
           0, quick_comm, quick_mpi_error)
     call mpi_bcast_int_chunked(dcoverlap(1,1), int(natomt,kind=8)*int(natomt,kind=8), &
           0, quick_comm, quick_mpi_error)
-    
+
     !-------------------MPI/MASTER ------------------------------------
     ! Distrubute fragment to nodes for calculation
     if (master) then
@@ -333,22 +333,22 @@
                 mpi_dc_frag(i,j)=0
             enddo
         enddo
-        
+
         write(iOutfile,'("-----------------------------------------------------------")')
         write(iOutfile,'("         MPI INFORMATION")')
         write(iOutfile,'("-----------------------------------------------------------")')
         write(iOutfile,'(" MPI SIZE =",i4)') quick_comm_size
         write(iOutfile,'(" NODE",2x,"TotFrag",5x,"NBasis",2x,"Frag")')
-        
+
         ! use greedy algrithm to obtain the distrubution
-        call greedy_distrubute(nbasisdc,np,quick_comm_size,mpi_dc_fragn,mpi_dc_frag)    
-        
+        call greedy_distrubute(nbasisdc,np,quick_comm_size,mpi_dc_fragn,mpi_dc_frag)
+
         do i=0,quick_comm_size-1
             do j=1,mpi_dc_fragn(i)
                 mpi_dc_nbasis(i)=mpi_dc_nbasis(I)+nbasisdc(mpi_dc_frag(i,j))
             enddo
         enddo
-                        
+
         do i=0,quick_comm_size-1
             write(iOutfile,'(i4,4x,i4,5x,i4,2x)',advance="no") i,mpi_dc_fragn(i),mpi_dc_nbasis(i)
             do j=1,mpi_dc_fragn(i)
@@ -361,13 +361,13 @@
         call flush(iOutfile)
     endif
     !-------------------END MPI/MASTER --------------------------------
-            
+
     ! Broadcast mpi_dc variables
     call MPI_BCAST(mpi_dc_fragn,quick_comm_size,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(mpi_dc_frag,quick_comm_size*np,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(mpi_dc_nbasis,quick_comm_size,mpi_integer,0,quick_comm,quick_mpi_error)
     end subroutine mpi_setup_inidivcon
-    
+
 
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 ! Setup operator duties
@@ -403,8 +403,8 @@
         ! here we use greed method to obtain the optimized distrubution
         ! please note the algrithm is not the most optimized but is almost is
         call greedy_distrubute(temp1d(1:jshell),jshell,quick_comm_size,mpi_jshelln,mpi_jshell)
-        
-        ! The second part is to distrubute nbasis       
+
+        ! The second part is to distrubute nbasis
         ! re-initial mpi nbasis info
         do i=0,quick_comm_size-1
             mpi_nbasisn(i)=0
@@ -420,11 +420,11 @@
         ! please note the algrithm is not the most optimized but is almost is
         call greedy_distrubute(temp1d,nbasis,quick_comm_size,mpi_nbasisn,mpi_nbasis)
     endif
-    
+
     if (bMPI) then
         call MPI_BCAST(mpi_jshelln,quick_comm_size,mpi_integer,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(mpi_jshell,quick_comm_size*jshell,mpi_integer,0,quick_comm,quick_mpi_error)
-        
+
         call MPI_BCAST(mpi_nbasisn,quick_comm_size,mpi_integer,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(mpi_nbasis,quick_comm_size*nbasis,mpi_integer,0,quick_comm,quick_mpi_error)
     endif
@@ -499,7 +499,7 @@
 
  subroutine setup_xc_mpi_new_imp
 !-----------------------------------------------------------------------------
-!  This subroutine sets the mpi environment required for exchange correlation 
+!  This subroutine sets the mpi environment required for exchange correlation
 !  energy/gradient computations (i.e. get_xc & get_xc_grad methods).
 !  Madu Manathunga 01/03/2020
 !-----------------------------------------------------------------------------
@@ -513,7 +513,7 @@
 
    integer, dimension(1:quick_comm_size) :: itotgridspn
    integer :: impi, itmpgriddist, itmpgridptul
- 
+
 #if !defined(MPIV_GPU)
    if(master) then
       do impi=1, quick_comm_size
@@ -597,7 +597,7 @@
 
    integer, dimension(1:quick_comm_size) :: itotgridspn
    integer :: j, impi, itmpgriddist, itmpgridptul
-   
+
    if(master) then
       do impi=1, quick_comm_size
          itotgridspn(impi)=0
@@ -625,7 +625,7 @@
             quick_dft_grid%igridptll(impi)=quick_dft_grid%igridptul(impi-1)+1
          endif
       enddo
-   endif  
+   endif
 
     do j=1,quick_dft_grid%init_ngpts
         quick_xcg_tmp%sswt(j) = 0.0d0
@@ -635,7 +635,7 @@
     enddo
 
    if(bMPI) then
-      call MPI_BCAST(quick_dft_grid%init_ngpts, 1, mpi_integer, 0, quick_comm,quick_mpi_error)      
+      call MPI_BCAST(quick_dft_grid%init_ngpts, 1, mpi_integer, 0, quick_comm,quick_mpi_error)
       call MPI_BCAST(quick_dft_grid%igridptll,quick_comm_size,mpi_integer,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(quick_dft_grid%igridptul,quick_comm_size,mpi_integer,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(quick_xcg_tmp%init_grid_ptx,quick_dft_grid%init_ngpts,mpi_double_precision, &
@@ -652,7 +652,7 @@
               0,quick_comm,quick_mpi_error)
       call MPI_BCAST(quick_xcg_tmp%arr_rad3,quick_dft_grid%init_ngpts,mpi_double_precision, &
               0,quick_comm,quick_mpi_error)
-   endif 
+   endif
    end subroutine setup_ssw_mpi
 
 

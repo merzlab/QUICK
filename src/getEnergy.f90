@@ -20,7 +20,7 @@ subroutine getEnergy(isGuess, ierr)
    use quick_scf_module, only: scf
    use quick_uscf_module, only: uscf
    use quick_overlap_module, only: fullx
-   use quick_dftd3_module, only: calculateDFTD3 
+   use quick_dftd3_module, only: calculateDFTD3
    use quick_exception_module, only: RaiseException
 
 #ifdef CEW
@@ -166,13 +166,6 @@ subroutine getEnergy(isGuess, ierr)
             ierr = 46
             return
          endif
-
-         call DivideS
-         call DivideX
-         call PDCDivided
-         if (quick_method%UNRST) then
-            call PBDCDivided
-         endif
       endif
 
       !Classical Nuclear-Nuclear interaction energy
@@ -202,6 +195,8 @@ subroutine getEnergy(isGuess, ierr)
          enddo
       endif
    endif
+   ! end if (master)
+
    ! Converge the density matrix.
 #ifdef MPIV
    !-------------- MPI / ALL NODES ----------------------------------
@@ -218,6 +213,16 @@ subroutine getEnergy(isGuess, ierr)
    endif
    !-------------- END MPI / ALL NODES ------------------------------
 #endif
+
+   if (quick_method%DivCon .or. quick_method%dcmp2only) then
+      call DivideS
+      call DivideX
+      call PDCDivided
+      if (quick_method%UNRST) then
+         call PBDCDivided
+      endif
+   endif
+
    ! scf process to obtain converged density matrix and coeffecient so that we can
    ! process to next step, the energy compuation. the restrited system will call scf and
    ! unrestred system will call uscf. the logical variable failed indicated failed convergence.
@@ -262,7 +267,7 @@ subroutine getEnergy(isGuess, ierr)
       endif
       quick_qm_struct%Etot = quick_qm_struct%Eel + quick_qm_struct%Ecore
 
-      ! calculate emperical dispersion correction 
+      ! calculate emperical dispersion correction
       if(quick_method%edisp) then
          SAFE_CALL(calculateDFTD3(ierr))
          quick_qm_struct%Etot=quick_qm_struct%Etot+quick_qm_struct%Edisp
@@ -293,7 +298,7 @@ subroutine getEnergy(isGuess, ierr)
    !--------------- END MPI/MASTER ----------------------
 
 #if defined(MPIV) || defined(MPIV_GPU)
-  call MPI_BCAST(quick_qm_struct%Etot, 1, mpi_double_precision,0,quick_comm,quick_mpi_error) 
+  call MPI_BCAST(quick_qm_struct%Etot, 1, mpi_double_precision,0,quick_comm,quick_mpi_error)
 #endif
 
 end subroutine getenergy

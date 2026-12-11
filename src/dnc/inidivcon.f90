@@ -17,11 +17,11 @@
 ! Frag or residue will read from pdb file. Some refine will
 ! do in future so we can get rid of pdb file.
 ! note: pdb file must contain the same information with in file
-! 
+!
 ! Xiao He 07/12/2008 Reset the allocatable arrays
 !
 !
-! Please send all comment or queries to 
+! Please send all comment or queries to
 ! miao@qtp.ufl.edu
 !-------------------------------------------------------
 !
@@ -55,7 +55,7 @@ subroutine inidivcon(natomsaved)
   use quick_mfcc_module, only: Ftmp, linetmp
   use quick_mpi_module, only: master
 #if defined(MPIV)
-  use quick_mpi_module, only: bMPI, quick_comm, quick_comm_size, quick_mpi_error
+  use quick_mpi_module, only: bMPI, quick_comm, quick_comm_size, quick_comm_rank, quick_mpi_error
   use mpi
 #endif
 
@@ -68,7 +68,6 @@ subroutine inidivcon(natomsaved)
              jtemp, jtt, jtt2, k1, k2, kk, m1, m2, m10, m20, nntemp, iblockatom
 
   double precision rbuffer1,rbuffer2
-
   character*6,allocatable:: sn(:)             ! series no.
   double precision,allocatable::coord(:,:)    ! cooridnates
   integer,allocatable::class(:),ttnumber(:)   ! class and residue number
@@ -94,6 +93,7 @@ subroutine inidivcon(natomsaved)
   integer:: nlines = 0
   integer, PARAMETER :: ownmax = 15
   integer,dimension (ownmax) :: incore,inbuff ! Reads DNC files line by line
+  integer :: nfrags
 
   ! ownmax limits number of atoms in OWNFRAG-defined fragments to 15.
   ! ownmax can be increased if needed, but for larger fragments
@@ -129,7 +129,7 @@ subroutine inidivcon(natomsaved)
 
      !----------------------------------------------
      ! Read Moleculer information. The residue information also can be read from the pdb file.
-     !----------------------------------------------        
+     !----------------------------------------------
      if (quick_method%ifragbasis.eq.2) then
         ! Only ATOM/HETATM records are coordinate records. Skip everything
         ! else (COMPND, AUTHOR, REMARK, TER, CONECT, ...) so that PDB files
@@ -198,7 +198,7 @@ subroutine inidivcon(natomsaved)
         rbuffer2=0.0d0
         np=quick_molspec%nNonHAtom            ! Non-H Atom basis
      case (4)
-        rbuffer1=0.0d0          ! For OWNFRAG buffer is extracted from BUFFER.DNC file,         
+        rbuffer1=0.0d0          ! For OWNFRAG buffer is extracted from BUFFER.DNC file,
         rbuffer2=0.0d0          ! which means rbuffer1 and rbuffer2 are not used
 
       ! For OWNFRAG number of fragments is defined
@@ -218,7 +218,7 @@ subroutine inidivcon(natomsaved)
 
      ! Assign rbuffer1 to DNCRB, if size of buffer is expicitly specified by user
      if (quick_method%isDefaultDNCRB .eqv. .false.) then
-        rbuffer1 = quick_method%DNCRB  
+        rbuffer1 = quick_method%DNCRB
      else
         rbuffer1 = rbuffer1
      endif
@@ -236,7 +236,7 @@ subroutine inidivcon(natomsaved)
      ! subsystems and lower it; the surviving count is reported as "Total Frag"
      ! once the core and buffer table has been rebuilt.
      write(iOutfile,'("NUMBER OF FRAG (BEFORE ELIMINATION)=",i3)') np
- 
+
      ! RBuffer is not used when OWNFRAG is on.
      ! All atoms are defined by user input.
 
@@ -354,9 +354,9 @@ subroutine inidivcon(natomsaved)
      ! selectN indicates no. of N
      !---------------------------------------------------------------
 
-     ! If OWNFRAG is used this section of code is skipped     
+     ! If OWNFRAG is used this section of code is skipped
      if(quick_method%ifragbasis.lt.4) then
-   
+
      j2=1
      selectN(1)=1
 
@@ -378,7 +378,7 @@ subroutine inidivcon(natomsaved)
               j2=j2+1
               selectN(j2)=i
            endif
-        else if(quick_method%ifragbasis.eq.3) then       
+        else if(quick_method%ifragbasis.eq.3) then
            if(quick_molspec%iattype(i).ne.1) then     ! Atom-based method
               j2=j2+1
               selectN(j2)=i
@@ -390,7 +390,7 @@ subroutine inidivcon(natomsaved)
      enddo
 
      ! Mark the last atom as the last N atom even it was not
-     selectN(j2+1)=natomt+1 
+     selectN(j2+1)=natomt+1
 
      do i=1,j2+1
         selectNN(i)=selectN(i)
@@ -460,7 +460,7 @@ subroutine inidivcon(natomsaved)
         enddo
      enddo
 
-     !-----------------------------------------------------------------         
+     !-----------------------------------------------------------------
      ! generates all the buffer atoms
      !#################################################################
      ! dcbuffer1n stands for the buffer atom number for fragment i  r < rbuffer1
@@ -495,7 +495,7 @@ subroutine inidivcon(natomsaved)
      enddo
     ! The assigment of core and buffer as defined above is skiped
     ! when OWNFRAG is used. Extracted from CORE.DNC and BUFFER.DNC files instead.
-     else 
+     else
      write(ioutfile,*) '  '
      write(iOutfile,*) 'Reading fragments from CORE.DNC and BUFFER.DNC files'
      write(ioutfile,*) '  '
@@ -503,24 +503,24 @@ subroutine inidivcon(natomsaved)
 
     ! Read CORE.DNC and BUFFER.DNC only if OWNFRAG is used
     if(quick_method%ifragbasis.eq.4) then
-    
-    ! Assigment of core in OWNFRAG 
+
+    ! Assigment of core in OWNFRAG
     open (10, file = 'CORE.DNC',access="sequential", form="formatted")
-     
+
     do i=1,np
      read (10, '( *(i3) )' ) incore
-        dccoren(i)=0     
+        dccoren(i)=0
         do j=1,ownmax
            if (incore(j).ne.0) then
            dccore(i,j)=incore(j)
            dccoren(i)=dccoren(i)+1
            endif
-        enddo 
+        enddo
      rewind (20)
     enddo
     close (10)
 
-    ! Assigment of buffer in OWNFRAG 
+    ! Assigment of buffer in OWNFRAG
     open (10, file = 'BUFFER.DNC',access="sequential", form="formatted")
 
     do i=1,np
@@ -537,11 +537,11 @@ subroutine inidivcon(natomsaved)
     close (10)
     endif
 
-     !-----------------------------------------------------------------         
+     !-----------------------------------------------------------------
      ! Now combine core and buffer regions to generate subsystems
      !#################################################################
-     ! dcsubn stands for subsystem atom number for fragment i  
-     ! dcsub  stands for subsystem atom for fragment i 
+     ! dcsubn stands for subsystem atom number for fragment i
+     ! dcsub  stands for subsystem atom for fragment i
      !-----------------------------------------------------------------
      do i=1,np
         dcsubn(i)=0
@@ -568,7 +568,7 @@ subroutine inidivcon(natomsaved)
 
      !-----------------------------------------------------------------
      ! Now we are going to make an important step, which we called elimination.
-     ! bEliminate is the flag to indicate if it will be taken. 
+     ! bEliminate is the flag to indicate if it will be taken.
      ! We will eliminate some embedded subsystem to save calculation cost and avoid
      ! double calculation.
      !-----------------------------------------------------------------
@@ -827,8 +827,7 @@ subroutine inidivcon(natomsaved)
      do i=1,np
         NNmax=max(NNmax,nbasisdc(i))
      enddo
-
-     ! Max atoms in any one fragment's dcsub, now that elimination has settled
+    ! Max atoms in any one fragment's dcsub, now that elimination has settled
      ! and dcsubn holds its final values -- sizes dclogic (below) to exactly
      ! what the largest surviving fragment needs instead of guessing a cap.
      ndcmax=0
@@ -850,8 +849,8 @@ subroutine inidivcon(natomsaved)
         call PrtLab(linetmp,dccoren(i),Ftmp)
         call EffChar(linetmp,1,20,k1,k2)
         write(iOutfile,'(2x,a)',advance="no") linetmp(k1:k1+15)
-        write(iOutfile,'(i4)',advance="no") dccoren(i)         
-        Ftmp(1:dcbuffer1n(i))=dcbuffer1(i,1:dcbuffer1n(i))       
+        write(iOutfile,'(i4)',advance="no") dccoren(i)
+        Ftmp(1:dcbuffer1n(i))=dcbuffer1(i,1:dcbuffer1n(i))
         call PrtLab(linetmp,dcbuffer1n(i),Ftmp)
         call EffChar(linetmp,1,20,k1,k2)
         write(iOutfile,'(7x,a)',advance="no") linetmp(k1:k1+15)
@@ -897,23 +896,31 @@ subroutine inidivcon(natomsaved)
   ! contents the same way as every other per-fragment array.
   allocate(dclogic(np,ndcmax,ndcmax))
 
-  allocate(Odcsub(np,NNmax,NNmax))
-  allocate(Onedcsub(np,NNmax,NNmax))
-  allocate(Pdcsub(np,NNmax,NNmax))
-  allocate(Pdcsubtran(NNmax,NNmax,np))
-  allocate(Xdcsub(np,NNmax,NNmax))
-  allocate(Smatrixdcsub(np,NNmax,NNmax))
-  allocate(evaldcsub(np,NNmax))
-  allocate(codcsub(NNmax,NNmax,np))
-  allocate(codcsubtran(NNmax,NNmax,np))
+!  allocate(Odcsub(NNmax,NNmax,np))
+!  allocate(Onedcsub(NNmax,NNmax,np))
+!  allocate(Pdcsub(NNmax,NNmax,np))
+!  allocate(Pdcsubtran(NNmax,NNmax,np))
+!  allocate(Xdcsub(NNmax,NNmax,np))
+!  allocate(Smatrixdcsub(NNmax,NNmax,np))
+!  allocate(evaldcsub(NNmax,np))
+!  allocate(codcsub(NNmax,NNmax,np))
+!  allocate(codcsubtran(NNmax,NNmax,np))
+
+  ! NOTE: the PDCSub / PDCSubtran zeroing that upstream put here has moved
+  ! down to the allocation block below. It arrived in the merge sitting
+  ! directly after upstream's "allocate(Pdcsub(np,NNmax,NNmax))" on this line,
+  ! but those allocations are now deferred until nfrags is known, so leaving
+  ! the zeroing here assigned to two unallocated allocatables.
 
    if (quick_method%UNRST) then
-      allocate(evalbdcsub(np,NNmax))
-      allocate(Obdcsub(np,NNmax,NNmax))
-      allocate(Pbdcsub(np,NNmax,NNmax))
-      allocate(Pbdcsubtran(NNmax,NNmax,np))
-      allocate(cobdcsub(NNmax,NNmax,np))
-      allocate(cobdcsubtran(NNmax,NNmax,np))
+      ! Moved below, next to the alpha set: these are sized by this rank's
+      ! fragment count, which is not known until mpi_setup_inidivcon has run.
+!      allocate(evalbdcsub(NNmax,np))
+!      allocate(Obdcsub(NNmax,NNmax,np))
+!      allocate(Pbdcsub(NNmax,NNmax,np))
+!      allocate(Pbdcsubtran(NNmax,NNmax,np))
+!      allocate(cobdcsub(NNmax,NNmax,np))
+!      allocate(cobdcsubtran(NNmax,NNmax,np))
    endif
 
   !===================================================================
@@ -936,11 +943,11 @@ subroutine inidivcon(natomsaved)
      do i=1,np
         do j=1,dccoren(i)
            itemp=dccore(i,j)
-           do j2=1,dccoren(i) 
+           do j2=1,dccoren(i)
               jtemp=dccore(i,j2)
-              dcoverlap(itemp,jtemp)=dcoverlap(itemp,jtemp)+1 
+              dcoverlap(itemp,jtemp)=dcoverlap(itemp,jtemp)+1
            enddo
-           do j2=1,dcbuffer1n(i) 
+           do j2=1,dcbuffer1n(i)
               jtemp=dcbuffer1(i,j2)
               dcoverlap(itemp,jtemp)=dcoverlap(itemp,jtemp)+1
               dcoverlap(jtemp,itemp)=dcoverlap(jtemp,itemp)+1
@@ -1029,6 +1036,80 @@ subroutine inidivcon(natomsaved)
      call MPI_BARRIER(quick_comm,quick_mpi_error)
   endif
   !-------------------END MPI/ALL NODES--------------------------------
+#endif
+
+   nfrags = np
+#ifdef MPIV
+   if (bMPI) then
+      nfrags = mpi_dc_fragn(quick_comm_rank)
+   endif
+#endif
+   allocate(Odcsub(NNmax,NNmax,nfrags))
+   allocate(codcsub(NNmax,NNmax,nfrags))
+   allocate(codcsubtran(NNmax,NNmax,nfrags))
+   allocate(Pdcsub(NNmax,NNmax,nfrags))
+   allocate(Pdcsubtran(NNmax,NNmax,nfrags))
+   allocate(Xdcsub(NNmax,NNmax,nfrags))
+   allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
+   allocate(evaldcsub(NNmax,nfrags))
+   allocate(Onedcsub(NNmax,NNmax,nfrags))
+
+   ! Zero the per-fragment density. The plain path overwrites every element it
+   ! ever reads before reading it, so this changes nothing there. Under
+   ! DNCCAPOP it matters: the first operator build runs before the first Fermi
+   ! search, and it reads the cap block of PDCSub for the cap rows and columns
+   ! of its density. Without this that first read is of uninitialised memory.
+   !
+   ! Has to be here, not at upstream's original spot further up: these two are
+   ! only allocated on the line above now.
+   Pdcsub = 0.0d0
+   Pdcsubtran = 0.0d0
+
+   ! The beta set has to be distributed on the same footing as the alpha set.
+   ! Leaving it global while the alpha arrays are local would mean uelectdiisdc
+   ! indexing one half of its own loop with the local position and the other
+   ! half with the global subsystem number -- and whichever half kept the
+   ! global index would only ever have 1/nranks of its fragments filled.
+   if (quick_method%unrst) then
+      allocate(evalbdcsub(NNmax,nfrags))
+      allocate(Obdcsub(NNmax,NNmax,nfrags))
+      allocate(Pbdcsub(NNmax,NNmax,nfrags))
+      allocate(Pbdcsubtran(NNmax,NNmax,nfrags))
+      allocate(cobdcsub(NNmax,NNmax,nfrags))
+      allocate(cobdcsubtran(NNmax,NNmax,nfrags))
+   endif
+
+#ifdef MPIV
+   ! These arrays are now indexed 1..nfrags, i.e. by this rank's position in
+   ! mpi_dc_frag, not by the global subsystem number. Two consumers were never
+   ! converted and still walk them with "do itt = 1, np":
+   !
+   !   calmp2divcon.f90:71,394-419   COdcsub(:,:,itt), eValDCSub(:,itt)
+   !
+   ! With nfrags < np that reads and writes past the end of the allocation.
+   ! Fortran does not check, so the symptom is corrupted memory or a quietly
+   ! wrong energy rather than a crash -- which is exactly the failure mode
+   ! worth refusing up front. Stop here instead, with the reason named.
+   if (bMPI .and. nfrags .lt. np) then
+      if (quick_method%MP2 .or. quick_method%DCMP2only) then
+         call PrtErr(iOutFile,'DC-MP2 is not supported with distributed divide and conquer under MPI.')
+         write(iOutfile,'("          calmp2divcon reads COdcsub and eValDCSub for every subsystem,")')
+         write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
+         write(iOutfile,'("          Run DC-MP2 on a single MPI rank, or gather those two arrays")')
+         write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
+         call quick_exit(iOutFile,1)
+      endif
+      if (quick_method%unrst) then
+         call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
+         write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
+         write(iOutfile,'("          if(master) and indexes ODCSub, XDCSub, coDCSub and eValDCSub with")')
+         write(iOutfile,'("          the global subsystem number over do itt = 1, np, but this rank")')
+         write(iOutfile,'("          only holds ",i6," of ",i6,".")') nfrags, np
+         write(iOutfile,'("          Run UHF/UKS divide and conquer on a single MPI rank until")')
+         write(iOutfile,'("          dnc_uscf.f90 gets the same treatment as dnc_scf.f90.")')
+         call quick_exit(iOutFile,1)
+      endif
+   endif
 #endif
 
   if (master) then
@@ -1150,17 +1231,32 @@ end subroutine inidivcon
 !*******************************************************
 ! Onedivided
 !-------------------------------------------------------
-! To get O matrix from D&C 
+! To get O matrix from D&C
 !
 
 subroutine Onedivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, OneDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, OneDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+  use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+  integer :: ifrag, myrank
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1169,8 +1265,8 @@ subroutine Onedivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Onedcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+                 Onedcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%oneElecO(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1186,16 +1282,31 @@ end subroutine Onedivided
 !*******************************************************
 ! Xdivided
 !-------------------------------------------------------
-! To get X matrix from D&C 
+! To get X matrix from D&C
 !
 subroutine Xdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, XDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, XDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+     use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+  integer :: ifrag, myrank
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1204,8 +1315,8 @@ subroutine Xdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Xdcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+                 Xdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%x(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1219,17 +1330,32 @@ end subroutine Xdivided
 !*******************************************************
 ! Odivided
 !-------------------------------------------------------
-! To get O matrix from D&C 
+! To get O matrix from D&C
 !
 
 subroutine Odivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, ODCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, ODCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+     use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+  integer :: ifrag, myrank
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1238,8 +1364,8 @@ subroutine Odivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Odcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1,& 
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+                 Odcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%o(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1254,17 +1380,34 @@ end subroutine Odivided
 !*******************************************************
 ! Obdivided
 !-------------------------------------------------------
-! To get O matrix from D&C 
+! To get O matrix from D&C
 !
 
 subroutine OBdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, OBDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, OBDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
+  integer :: ifrag, myrank
 
-  do i=1,np
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+#endif
+
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1273,8 +1416,8 @@ subroutine OBdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Obdcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
-                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+                 Obdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1,&
+                        kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%ob(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1289,16 +1432,31 @@ end subroutine OBdivided
 !*******************************************************
 ! pdcdivided
 !-------------------------------------------------------
-! pdc model for D&C 
+! pdc model for D&C
 !
 subroutine Pdcdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, PDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, PDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+     use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
 
-  do i=1,np
+  integer :: ifrag, myrank
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1307,8 +1465,8 @@ subroutine Pdcdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Pdcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+                 Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%dense(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1323,16 +1481,31 @@ end subroutine Pdcdivided
 !*******************************************************
 ! pbdcdivided
 !-------------------------------------------------------
-! pbdc model for D&C 
+! pbdc model for D&C
 !
 subroutine PBdcdivided
-  use quick_divcon_module, only: np, dcsubn, dcsub, PBDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, PBDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
+  integer :: ifrag, myrank
 
-  do i=1,np
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1341,8 +1514,8 @@ subroutine PBdcdivided
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Pbdcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
-                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1) &
+                 Pbdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                      kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag) &
                       =quick_qm_struct%denseb(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
@@ -1358,16 +1531,31 @@ end subroutine PBdcdivided
 !*******************************************************
 ! divideS
 !-------------------------------------------------------
-! To get S matrix from D&C 
+! To get S matrix from D&C
 !
 subroutine divideS
-  use quick_divcon_module, only: np, dcsubn, dcsub, SMatrixDCSub
+  use quick_divcon_module, only: np, dcsubn, dcsub, SMatrixDCSub, mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: quick_basis
   use quick_calculated_module, only: quick_qm_struct
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
   implicit none
   integer :: i, kstart1, jxiao, j, itemp, kstart2, jxiao2, j2, jtemp
+  integer :: ifrag, myrank
 
-  do i=1,np
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank =quick_comm_rank
+   endif
+
+   do ifrag=1, mpi_dc_fragn(myrank)
+      i = mpi_dc_frag(myrank, ifrag)
+#else
+   do i=1,np
+     ifrag=i
+#endif
      kstart1=0
      do jxiao=1,dcsubn(i)
         j=dcsub(i,jxiao)
@@ -1376,8 +1564,8 @@ subroutine divideS
            do jxiao2=1,dcsubn(i)
               j2=dcsub(i,jxiao2)
               do jtemp=quick_basis%first_basis_function(j2),quick_basis%last_basis_function(j2)
-                 Smatrixdcsub(i,Kstart1+itemp-quick_basis%first_basis_function(j)+1, & 
-                    kstart2+jtemp-quick_basis%first_basis_function(j2)+1)=quick_qm_struct%s(itemp,jtemp)
+                 Smatrixdcsub(Kstart1+itemp-quick_basis%first_basis_function(j)+1, &
+                    kstart2+jtemp-quick_basis%first_basis_function(j2)+1,ifrag)=quick_qm_struct%s(itemp,jtemp)
               enddo
               Kstart2=Kstart2+quick_basis%last_basis_function(j2)-quick_basis%first_basis_function(j2)+1
            enddo
@@ -1390,51 +1578,95 @@ end subroutine divideS
 !*******************************************************
 ! divideX
 !-------------------------------------------------------
-! To get X matrix from D&C (new_method) 
+! To get X matrix from D&C (new_method)
 !
 
 subroutine divideX
   use quick_divcon_module, only: np, dcsubn, nBasisDC, SMatrixDCSub, XDCSub, &
-                                 ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp
+                                 ODCSubtemp, VECtemp, Vtemp, EVAL1temp, IDEGEN1temp, &
+                                 mpi_dc_fragn, mpi_dc_frag
   use quick_basis_module, only: nbasis
   use quick_scratch_module, only: quick_scratch
+#if defined(MPIV)
+   use quick_mpi_module, only: bMPI, quick_comm_rank
+#endif
+  use quick_method_module, only: quick_method
   implicit none
 
   ! Former implicit locals, declared explicitly with no change to their
   ! original implicit types. "sum" shadows the SUM intrinsic within this
   ! scope, exactly as it did implicitly before.
-  integer :: nbasissave, itt, iixiao, jjxiao, i, j, k
+  integer :: itt, iixiao, jjxiao, i, j, k
   double precision :: sum
   double precision :: Sminhalf(nbasis), &
        V(3,nbasis)
   integer :: IDEGEN1(nbasis)
+  integer :: ifrag, myrank
 
   ! The purpose of this subroutine is to calculate the transformation
   ! matrix X.  The first step is forming the overlap matrix (Smatrix).
 
   ! Now diagonalize HOLD to generate the eigenvectors and eigenvalues.
 
-  nbasissave=nbasis
+  ! The nbasissave=nbasis / nbasis=nbasissave pair that used to bracket the
+  ! loop below is gone with the "nbasis = nbasisdc(itt)" it existed to undo
+  ! (see the MAT_DIAG call). A save/restore around a body that no longer
+  ! changes nbasis is worse than nothing: it reads as though nbasis were the
+  ! fragment dimension in here, which is exactly the assumption that broke
+  ! when the assignment was dropped and the restore was not.
+  ! Sminhalf, V and IDEGEN1 above are sized from the global nbasis at entry,
+  ! which is what they want -- they are indexed by nbasisdc(itt) below, so
+  ! global-sized is simply large enough.
 
-  do Itt=1,np
-
-     ! XIAO HE reconsider              
-
-     nbasis=nbasisdc(itt)
-
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) then
+      myrank = quick_comm_rank
+   endif
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
+     ! XIAO HE reconsider
      allocate(Odcsubtemp(nbasisdc(itt),nbasisdc(itt)))
      allocate(VECtemp(nbasisdc(itt),nbasisdc(itt)))
      allocate(Vtemp(3,nbasisdc(itt)))
      allocate(EVAL1temp(nbasisdc(itt)))
      allocate(IDEGEN1temp(nbasisdc(itt)))
 
-     do iixiao=1,nbasis
-        do jjxiao=1,nbasis
-           Odcsubtemp(iixiao,jjxiao)=Smatrixdcsub(itt,iixiao,jjxiao)
+     do iixiao=1,nbasisdc(itt)
+        do jjxiao=1,nbasisdc(itt)
+           Odcsubtemp(iixiao,jjxiao)=Smatrixdcsub(iixiao,jjxiao,ifrag)
         enddo
      enddo
 
-     call MAT_DIAG(Odcsubtemp, NBASIS, NBASIS, EVAL1temp, VECtemp)
+     ! The fragment's own dimension, passed explicitly.
+     !
+     ! This read "MAT_DIAG(Odcsubtemp, NBASIS, NBASIS, ...)" and relied on a
+     ! "nbasis = nbasisdc(itt)" assignment a few lines above, which temporarily
+     ! shrank the GLOBAL basis count so that NBASIS meant the fragment's
+     ! dimension here. Both upstream branches have that assignment --
+     ! dnc-development as "nbasis = nbasisdc(itt)", dnc-mm-coulomb as
+     ! "nbasis = nk" inside its DNCCAPOP block -- and the merge dropped it
+     ! along with that block while keeping the nbasissave/restore pair that
+     ! bracketed it.
+     !
+     ! Without it this asked for an nbasis x nbasis eigenproblem out of arrays
+     ! allocated nbasisdc(itt) x nbasisdc(itt): the matrix was read at the wrong
+     ! stride and far past its end, and eval/evec were written past theirs. The
+     ! symptom was "MAT_DIAG: eigensolver FAILED, info = 426, matrix dimension =
+     ! 439" -- dsyevd failing to converge on garbage, with 439 the global nbasis
+     ! rather than any fragment's size.
+     !
+     ! Fixed by naming the dimension instead of restoring the global mutation.
+     ! MAT_DIAG takes (A, LDA, N, ...) and Odcsubtemp/VECtemp are allocated
+     ! exactly nbasisdc(itt) square, so LDA = N = nbasisdc(itt). Nothing else in
+     ! this routine reads nbasis as a fragment dimension -- every loop below
+     ! already says nbasisdc(itt) -- so the global is now left alone entirely
+     ! and the trap cannot come back.
+     call MAT_DIAG(Odcsubtemp, nbasisdc(itt), nbasisdc(itt), EVAL1temp, VECtemp)
 
      ! Consider the following:
 
@@ -1467,20 +1699,20 @@ subroutine divideX
      ! 2)  X has to be symmetric. Thus we only have to fill the bottom
      ! half. (Lower Diagonal)
 
-     do I=1,nbasis
+     do I=1,nbasisdc(itt)
         Sminhalf(I) = EVAL1temp(I)**(-.5d0)
         !        print*,'test',I,Sminhalf(I)
      enddo
 
      ! Transpose U onto X then copy on to U.  Now U contains U transpose.
 
-     do I = 1,nbasis
-        do J = 1,nbasis
+     do I = 1,nbasisdc(itt)
+        do J = 1,nbasisdc(itt)
            quick_scratch%hold(I,J) = VECtemp(J,I)
         enddo
      enddo
-     do I = 1,nbasis
-        do J = 1,nbasis
+     do I = 1,nbasisdc(itt)
+        do J = 1,nbasisdc(itt)
            VECtemp(J,I) = quick_scratch%hold(J,I)
         enddo
      enddo
@@ -1488,14 +1720,14 @@ subroutine divideX
      ! Now calculate X.
      ! Xij = Sum(k=1,m) Transpose(U)kj * s^(-.5)kk * Transpose(U)ki
 
-     do I = 1,nbasis
-        do J=I,nbasis
+     do I = 1,nbasisdc(itt)
+        do J=I,nbasisdc(itt)
            sum = 0.d0
-           do K=1,nbasis
+           do K=1,nbasisdc(itt)
               sum = VECtemp(K,I)*VECtemp(K,J)*Sminhalf(K)+sum
            enddo
-           Xdcsub(itt,I,J) = sum
-           Xdcsub(itt,J,I) = Xdcsub(itt,I,J)
+           Xdcsub(I,J,ifrag) = sum
+           Xdcsub(J,I,ifrag) = Xdcsub(I,J,ifrag)
         enddo
      enddo
 
@@ -1511,8 +1743,6 @@ subroutine divideX
      if (allocated(IDEGEN1temp)) deallocate(IDEGEN1temp)
 
   enddo
-
-  nbasis=nbasissave
 
   return
 end subroutine dividex

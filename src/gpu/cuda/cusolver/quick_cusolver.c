@@ -133,15 +133,28 @@ static void cuda_diag_report_mem (const char * what, int dim, size_t bytes,
     fflush(stderr);
 }
 
-void CUDA_DIAG (double * o, const int * dim1, const int * dim2, double * E,
+/* lda is the leading dimension of the host arrays o and vec; dim is the order
+ * of the problem. lda >= dim lets Fortran hand over the leading dim x dim
+ * block of a larger array without packing it first, which is why the host
+ * transfers below are cudaMemcpy2D rather than cudaMemcpy: the device copy
+ * stays compact (leading dimension dim) and the strided side is the host. */
+void CUDA_DIAG (double * o, const int * lda, const int * dim2, double * E,
         double * vec, int * info)
 {
     *info = 0;
 
-    if (*dim1 == 0 || *dim2 == 0) return;
+    if (*lda == 0 || *dim2 == 0) return;
 
-    int dim = *dim1;
+    int dim = *dim2;
+    int ldh = *lda;
     size_t nmat = (size_t)dim * (size_t)dim;
+
+    if (ldh < dim) {
+        fprintf(stderr, "CUDA_DIAG: lda=%d is smaller than dim=%d\n", ldh, dim);
+        fflush(stderr);
+        *info = -1;
+        return;
+    }
 
     cusolverDnHandle_t cusolverH = NULL;
     cusolverStatus_t cusolver_status = CUSOLVER_STATUS_SUCCESS;
@@ -176,9 +189,15 @@ void CUDA_DIAG (double * o, const int * dim1, const int * dim2, double * E,
         goto cleanup;
     }
 
-    cudaStat = cudaMemcpy(devPtr_M, o, sizeof(double) * nmat, cudaMemcpyHostToDevice);
+    /* Column-major: a column is contiguous, consecutive columns are ldh apart
+     * on the host and dim apart on the device. So the 2D copy is dim columns
+     * ("height") of dim doubles each ("width"). */
+    cudaStat = cudaMemcpy2D(devPtr_M, sizeof(double) * (size_t)dim,
+            o, sizeof(double) * (size_t)ldh,
+            sizeof(double) * (size_t)dim, (size_t)dim,
+            cudaMemcpyHostToDevice);
     if (cudaStat != cudaSuccess) {
-        fprintf(stderr, "CUDA_DIAG: cudaMemcpy(matrix, H2D) failed: %s\n",
+        fprintf(stderr, "CUDA_DIAG: cudaMemcpy2D(matrix, H2D) failed: %s\n",
                 cudaGetErrorString(cudaStat));
         fflush(stderr);
         *info = -3;
@@ -265,9 +284,14 @@ void CUDA_DIAG (double * o, const int * dim1, const int * dim2, double * E,
         goto cleanup;
     }
 
-    cudaStat = cudaMemcpy((void*) vec, devPtr_M, sizeof(double) * nmat, cudaMemcpyDeviceToHost);
+    /* Back into the leading dim x dim block of vec, leaving any padding rows
+     * and columns of the caller's array untouched. */
+    cudaStat = cudaMemcpy2D((void*) vec, sizeof(double) * (size_t)ldh,
+            devPtr_M, sizeof(double) * (size_t)dim,
+            sizeof(double) * (size_t)dim, (size_t)dim,
+            cudaMemcpyDeviceToHost);
     if (cudaStat != cudaSuccess) {
-        fprintf(stderr, "CUDA_DIAG: cudaMemcpy(eigenvectors, D2H) failed: %s\n",
+        fprintf(stderr, "CUDA_DIAG: cudaMemcpy2D(eigenvectors, D2H) failed: %s\n",
                 cudaGetErrorString(cudaStat));
         fflush(stderr);
         *info = -3;
@@ -287,9 +311,14 @@ cleanup:
     if (*info != 0) {
         // Never hand back uninitialised memory: a caller that ignores *info
         // would otherwise read whatever the Fortran allocate() left behind.
-        size_t i;
+        // Only the leading dim x dim block, at the caller's stride -- zeroing
+        // nmat contiguous doubles would run past the block and, when ldh >
+        // dim, clobber a neighbouring fragment's data.
+        size_t i, j;
         for (i = 0; i < (size_t)dim; i++) E[i] = 0.0;
-        for (i = 0; i < nmat; i++) vec[i] = 0.0;
+        for (j = 0; j < (size_t)dim; j++)
+            for (i = 0; i < (size_t)dim; i++)
+                vec[j * (size_t)ldh + i] = 0.0;
     }
 
     if (devPtr_M) cudaFree(devPtr_M);

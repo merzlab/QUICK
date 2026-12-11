@@ -147,7 +147,7 @@ target_compile_options(libquick PRIVATE
 if(HDF5)
 	target_compile_definitions(libquick PRIVATE
 		"$<$<COMPILE_LANGUAGE:Fortran>:${HDF5_Fortran_DEFINITIONS}>" "RESTART_HDF5")
-	target_include_directories(libquick PRIVATE 
+	target_include_directories(libquick PRIVATE
 		"$<$<COMPILE_LANGUAGE:Fortran>:${HDF5_Fortran_INCLUDE_DIRS}>")
 	config_module_dirs(libquick quick/serial libxc/serial ${HDF5_Fortran_INCLUDE_DIRS})
 	target_link_libraries(libquick PRIVATE xc octree ${QUICK_LAPACK} ${QUICK_BLAS}
@@ -323,7 +323,7 @@ endif()
 
 add_executable(quick ${MAIN_SOURCES})
 set_target_properties(quick PROPERTIES LINKER_LANGUAGE Fortran)
-target_compile_options(quick PRIVATE 
+target_compile_options(quick PRIVATE
 	"$<$<COMPILE_LANGUAGE:Fortran>:${OPT_FFLAGS}>")
 if(HDF5)
 	target_compile_definitions(quick PRIVATE
