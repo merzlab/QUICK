@@ -1427,7 +1427,7 @@ contains
       nr = (lt+1)**2
       do ib = 1, nr
          cb = rcomp(ib)
-         w(ib) = q(cb) * cfac(cb)
+         w(ib) = q(ib) * cfac(cb)          ! q packed (pack_reduced)
          if (mod(cord(cb),2) == 1) w(ib) = -w(ib)
       enddo
       do ia = 1, nr
@@ -1515,6 +1515,33 @@ contains
          enddo
       enddo
    end subroutine reduce_src
+
+
+   ! Full Cartesian source (orders <= lt, any representative) to its
+   ! reduced representative, packed: the (lt+1)^2 components with
+   ! x-power <= 1 in rcomp order. qfull is used as scratch.
+   subroutine pack_reduced(qfull, qp)
+      double precision, intent(inout) :: qfull(:)
+      double precision, intent(out) :: qp(:)
+      integer :: lt, i
+      lt = nint(sqrt(dble(size(qp)))) - 1
+      call reduce_src(qfull, lt)
+      do i = 1, size(qp)
+         qp(i) = qfull(rcomp(i))
+      enddo
+   end subroutine pack_reduced
+
+
+   ! packed reduced source back to a full Cartesian vector (zeros elsewhere)
+   subroutine unpack_reduced(qp, qfull)
+      double precision, intent(in) :: qp(:)
+      double precision, intent(out) :: qfull(:)
+      integer :: i
+      qfull = 0.0d0
+      do i = 1, size(qp)
+         qfull(rcomp(i)) = qp(i)
+      enddo
+   end subroutine unpack_reduced
 
 
    ! Taylor coefficients with x-power >= 2 from the Laplace equation,
@@ -1680,7 +1707,8 @@ contains
       double precision, allocatable :: q(:,:), v(:,:), qn(:,:), qsum(:,:), mbuf(:,:), vs(:,:)
       double precision, allocatable :: qg(:,:), vg(:,:), vgs(:,:), vp(:), vps(:)
       logical :: grp_on
-      integer :: p, a, b, ia, ib, mu, nu, nc, n, k, ierr, ns, nq
+      integer :: p, a, b, ia, ib, mu, nu, nc, n, k, ierr, ns, nq, nr, kp, g0, j
+      double precision, allocatable :: tq(:), tg(:,:), qfull(:,:), ts(:)
       integer(int64) :: o
       double precision :: f, val
       logical :: addmode, stored, sph
@@ -1696,10 +1724,13 @@ contains
       nc = (lt+1)*(lt+2)*(lt+3)/6
       ns = (lt+1)**2
       nq = merge(ns, nc, sph)
-      allocate(q(nc,natom), v(nc,max(nown,1)), mbuf(ncomp, maxval(na)*maxval(nb)))
+      ! harmonic-reduced: every source multipole is held packed, only its
+      ! (lt+1)^2 components with x-power <= 1 (rcomp order); else Cartesian
+      nr = merge((lt+1)**2, nc, cfmm_hred)
+      allocate(q(nr,natom), v(nc,max(nown,1)), mbuf(ncomp, maxval(na)*maxval(nb)))
       grp_on = cfmm_groups > 0
       if (grp_on) then
-         allocate(qg(nc,ngrp), vg(nc,ngrp), vp(nc))
+         allocate(qg(nr,ngrp), vg(nc,ngrp), vp(nc))
          qg = 0.0d0
          vg = 0.0d0
       endif
@@ -1707,6 +1738,55 @@ contains
       ! atom multipoles Q from this rank's pairs (home atom its own, with far
       ! partners); the ranks' parts are summed, every rank needs all of Q
       q = 0.0d0
+      if (cfmm_hred) then
+         ! atom by atom (pairs by home atom): sum the atom's (and its groups')
+         ! moments in a full temporary, then to a Cartesian representative,
+         ! reduce and pack; only the packed form is kept
+         allocate(tq(nc), tg(nc,32), ts(ns))
+         do b = 1, natom
+            if (mod(b-1, cf_nrank) /= cf_rank .or. .not. has_far(b)) cycle
+            tq = 0.0d0
+            if (grp_on) tg = 0.0d0
+            do kp = cfmm_hp_ptr(b), cfmm_hp_ptr(b+1)-1
+               p = cfmm_hp_list(kp)
+               if (loff(p) < 0) cycle
+               f = 2.0d0
+               if (quick_spl%ish(p) == quick_spl%jsh(p)) f = 1.0d0
+               if (.not. stored) call shell_pair_moments(p, xyz(:,b), mbuf)
+               do ib = 1, nb(p)
+                  nu = bfirst(p) + ib - 1
+                  do ia = 1, na(p)
+                     mu = afirst(p) + ia - 1
+                     if (stored) then
+                        o = loff(p) + (ib-1)*na(p) + ia
+                        tq(1:nq) = tq(1:nq) + f * dense(mu,nu) * mom(1:nq,o)
+                        if (grp_on) tg(1:nq,cfmm_gloc(p)+1) = tg(1:nq,cfmm_gloc(p)+1) + f * dense(mu,nu) * mom(1:nq,o)
+                     else
+                        tq(1:nc) = tq(1:nc) + f * dense(mu,nu) * mbuf(1:nc,(ib-1)*na(p)+ia)
+                        if (grp_on) tg(1:nc,cfmm_gloc(p)+1) = tg(1:nc,cfmm_gloc(p)+1) &
+                             + f * dense(mu,nu) * mbuf(1:nc,(ib-1)*na(p)+ia)
+                     endif
+                  enddo
+               enddo
+            enddo
+            ! spherical sums (stored moments in spherical form) to Cartesian first
+            if (sph) then
+               ts(1:ns) = tq(1:ns)
+               call sph_to_cart(ts, tq, lt)
+            endif
+            call pack_reduced(tq, q(:,b))
+            if (grp_on) then
+               do j = 0, agrp_ptr(b+1) - agrp_ptr(b) - 1
+                  if (sph) then
+                     ts(1:ns) = tg(1:ns,j+1)
+                     call sph_to_cart(ts, tg(:,j+1), lt)
+                  endif
+                  call pack_reduced(tg(:,j+1), qg(:,agrp_ptr(b)+j))
+               enddo
+            endif
+         enddo
+         deallocate(tq, tg, ts)
+      else
       do p = 1, quick_spl%npair
          if (loff(p) < 0) cycle
          b = cfmm_home(p)
@@ -1728,6 +1808,10 @@ contains
             enddo
          enddo
       enddo
+      endif
+      ! number of values per source the ranks exchange: packed (hred), the
+      ! spherical moments (sph), or Cartesian
+      if (cfmm_hred) nq = nr
 #ifdef MPIV
       if (cf_nrank > 1) then
          allocate(qsum(nq,natom))
@@ -1744,7 +1828,7 @@ contains
 #endif
       ! spherical atom multipoles back to a Cartesian representative (same
       ! contraction with every 1/R term), for the tree and the interactions
-      if (sph) then
+      if (sph .and. .not. cfmm_hred) then
          allocate(qsum(ns,1))
          do b = 1, natom
             qsum(1:ns,1) = q(1:ns,b)
@@ -1758,22 +1842,29 @@ contains
          endif
          deallocate(qsum)
       endif
-      ! harmonic-reduced interactions: reduced source representatives
-      if (cfmm_hred) then
-         do b = 1, natom
-            call reduce_src(q(:,b), lt)
-         enddo
-         if (grp_on) then
-            do k = 1, ngrp
-               call reduce_src(qg(:,k), lt)
-            enddo
-         endif
-      endif
 
       ! box multipoles (tree), then the potential at this rank's atoms from
       ! the interaction lists built at setup
       v = 0.0d0
-      if (cfmm_tree) then
+      if (cfmm_tree .and. cfmm_hred) then
+         ! box multipoles from the packed atom multipoles (unpacked one at a
+         ! time), then reduced and packed themselves
+         allocate(qfull(nc,nnode), tq(nc), qn(nr,nnode))
+         qfull = 0.0d0
+         do b = 1, natom
+            if (.not. has_far(b)) cycle
+            call unpack_reduced(q(:,b), tq)
+            n = atom_leaf(b)
+            do while (n > 0)
+               call m2m(tq, xyz(:,b) - ncent(:,n), nc, qfull(:,n))
+               n = nparent(n)
+            enddo
+         enddo
+         do n = 1, nnode
+            call pack_reduced(qfull(:,n), qn(:,n))
+         enddo
+         deallocate(qfull, tq)
+      else if (cfmm_tree) then
          allocate(qn(nc,nnode))
          qn = 0.0d0
          do b = 1, natom
@@ -1784,11 +1875,6 @@ contains
                n = nparent(n)
             enddo
          enddo
-         if (cfmm_hred) then
-            do n = 1, nnode
-               call reduce_src(qn(:,n), lt)
-            enddo
-         endif
       endif
       do a = 1, natom
          if (mod(a-1, cf_nrank) /= cf_rank) cycle
