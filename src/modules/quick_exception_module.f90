@@ -191,64 +191,6 @@ contains
               &diagonalization is the usual way to reach. See the MAT_DIAG message above for &
               &the solver info code and the matrix dimension.'
 
-    case(50)
-      msg='The MM embedding charge list (MMEMBED) could not be used. Either the file was &
-              &missing or unparseable, it did not hold exactly one charge per atom, or the &
-              &per-fragment QM/MM partition failed its consistency checks. The message above &
-              &says which. A count mismatch almost always means the charges were generated &
-              &in pdb order rather than QUICK internal order, which with MFCC differ.'
-
-    case(51)
-      msg='MMEMBED was given an atom ordering QUICK cannot use as supplied: either the atoms &
-              &had to be reordered internally, or the input geometry and the pdb are not the &
-              &same atoms in the same order. Because the .mmchg charge list is positional, &
-              &running anyway would place every charge on the wrong atom and still converge. &
-              &The message above says which case applies and how to regenerate the inputs.'
-
-    case(52)
-      msg='The MMEMBED per-fragment one-electron Hamiltonian failed its consistency check. &
-              &With MM charges set equal to the nuclear charges every fragment Hamiltonian &
-              &must equal the global one exactly; a non-zero difference means the per-fragment &
-              &build is wrong. See the report above for the measured deviation.'
-
-    case(53)
-      msg='MMPAIR or mmcutoff= was requested, but the pair and distance QM/MM boundaries are &
-              &deactivated: both were implemented, measured, and confirmed not viable. A &
-              &pair-dependent one-electron Hamiltonian is not the Hamiltonian of any physical &
-              &system -- every matrix element sees its own set of nuclei, so the attraction it &
-              &carries cannot balance the repulsion the integral screen retains. On the glycine &
-              &hexamer at DNCRB=4 the error against plain divide and conquer is -6.66 Hartree for &
-              &MMSUBSYS, +399 for MMPAIR, and +213 / +20 Hartree for a distance boundary at 10 / &
-              &18 Angstrom. Use MMSUBSYS, the default, where one nuclear configuration serves a &
-              &whole fragment. The code is kept in the tree, commented out, as a record.'
-
-    case(55)
-      msg='MMEMBED requires DENSDIIS. The per-fragment operator build leaves no single global &
-              &operator for the ordinary DIIS to extrapolate, so without DENSDIIS the &
-              &extrapolation is discarded and the density departs from the standard divide and &
-              &conquer result from the second cycle on. Add DENSDIIS to the keyword line.'
-
-    case(56)
-      msg='MMEMBED was asked for a distance boundary but mmcutoff= was not a positive radius. The &
-              &distance boundary needs an explicit radius in Angstrom, for example mmcutoff=10.0.'
-
-    case(57)
-      msg='The MMEMBED one-electron charge substitution never fired: the MM charges differ from the &
-              &nuclear charges, yet no atom was switched during the one-electron pass. The per-pair &
-              &charge flip rests on MM charges being the baseline, so the run would have used bare &
-              &nuclei and been wrong by hundreds of Hartree. Refused rather than reported.'
-
-    case(58)
-      msg='The MMANNIH boundary-charge diagnostic could not run: the covalent bond lists or the &
-              &per-fragment QM mask were not allocated, or the fragment index was out of range. &
-              &The bond lists are built in inidivcon for BONDCOMPLETE or MMANNIH; if neither is &
-              &set they do not exist, which is a programming error rather than an input error.'
-
-    case(59)
-      msg='The DnC subsystem cap geometry (DNCCAP) could not be built: the covalent bond lists &
-              &or the per-fragment QM mask were not allocated, or two bonded atoms were found at &
-              &the same position so no cap direction exists.'
-
     case default
       msg='Unknown error.'
 

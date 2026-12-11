@@ -487,8 +487,10 @@ run_test()
   check_f_error_ret="$?"
   check_mpi_gpu_mismatch "$1"
   check_mpi_gpu_mismatch_ret="$?"
+  check_mpi_dc_distributed "$1"
+  check_mpi_dc_distributed_ret="$?"
 
-  if [ "$qexe_ret" -ne 0 ] && [ "$check_f_error_ret" -eq 0 ] && [ "$check_mpi_gpu_mismatch_ret" -eq 0 ]; then
+  if [ "$qexe_ret" -ne 0 ] && [ "$check_f_error_ret" -eq 0 ] && [ "$check_mpi_gpu_mismatch_ret" -eq 0 ] && [ "$check_mpi_dc_distributed_ret" -eq 0 ]; then
     echo "Error: $qexe execution failed."
     echo ""
   
@@ -587,12 +589,14 @@ run_energy_test()
   check_f_error_ret="$?"
   check_mpi_gpu_mismatch "$1"
   check_mpi_gpu_mismatch_ret="$?"
+  check_mpi_dc_distributed "$1"
+  check_mpi_dc_distributed_ret="$?"
 
   lock_file "$6"
   echo "Running test $3 of $4" | tee -a "$6"
   echo "$2" | tee -a "$6"
 
-  if [ "$check_f_error_ret" -eq 0 ] && [ "$check_mpi_gpu_mismatch_ret" -eq 0 ]; then
+  if [ "$check_f_error_ret" -eq 0 ] && [ "$check_mpi_gpu_mismatch_ret" -eq 0 ] && [ "$check_mpi_dc_distributed_ret" -eq 0 ]; then
     check_energy "$1" "$5" "$6"
     check_dipole "$1" "$5" "$6"
     echo "" | tee -a "$6"
@@ -602,6 +606,10 @@ run_energy_test()
     echo "" | tee -a "$6"
   elif [ "$check_mpi_gpu_mismatch_ret" -eq 1 ]; then
     echo "SKIPPED (DO_PARALLEL: # MPI procs > # GPUs)." | tee -a "$6"
+    echo "==============================================================" | tee -a "$6"
+    echo "" | tee -a "$6"
+  elif [ "$check_mpi_dc_distributed_ret" -eq 1 ]; then
+    echo "SKIPPED (divide and conquer: UHF/UKS and DC-MP2 need a single MPI rank)." | tee -a "$6"
     echo "==============================================================" | tee -a "$6"
     echo "" | tee -a "$6"
   fi
@@ -1119,6 +1127,23 @@ check_mpi_gpu_mismatch()
     mpi_gpu_error_string=`grep -a 'Error: Number of launched processes is greater than the available number of GPUs.' "$1.out"`
 
     if [ -z "$mpi_gpu_error_string" ]; then ret=0 ; else ret=1 ; fi
+
+    return "$ret"
+}
+
+
+# Function to skip tests that divide and conquer cannot run with its
+# subsystem arrays distributed across MPI ranks. Open-shell (UHF/UKS) and
+# DC-MP2 still index those arrays by the global subsystem number, so they are
+# refused up front in inidivcon rather than allowed to read past the end of a
+# rank-local allocation. Both remain fully supported on a single rank and in
+# serial builds; this is a known limitation to be removed once dnc_uscf.f90
+# and calmp2divcon.f90 are distributed in the same way as dnc_scf.f90.
+check_mpi_dc_distributed()
+{
+    mpi_dc_dist_error_string=`grep -a 'is not supported with distributed' "$1.out"`
+
+    if [ -z "$mpi_dc_dist_error_string" ]; then ret=0 ; else ret=1 ; fi
 
     return "$ret"
 }
