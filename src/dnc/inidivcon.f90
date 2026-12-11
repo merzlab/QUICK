@@ -94,6 +94,10 @@ subroutine inidivcon(natomsaved)
   integer, PARAMETER :: ownmax = 15
   integer,dimension (ownmax) :: incore,inbuff ! Reads DNC files line by line
   integer :: nfrags
+  ! Reduced copies of the fragment distribution used only by the
+  ! unsupported-combination check further down. Declared here rather than
+  ! under a guard because the check is the only consumer either way.
+  integer :: idcdist_bad, nfrags_min
 
   ! ownmax limits number of atoms in OWNFRAG-defined fragments to 15.
   ! ownmax can be increased if needed, but for larger fragments
@@ -1090,25 +1094,53 @@ subroutine inidivcon(natomsaved)
    ! Fortran does not check, so the symptom is corrupted memory or a quietly
    ! wrong energy rather than a crash -- which is exactly the failure mode
    ! worth refusing up front. Stop here instead, with the reason named.
-   if (bMPI .and. nfrags .lt. np) then
-      if (quick_method%MP2 .or. quick_method%DCMP2only) then
-         call PrtErr(iOutFile,'DC-MP2 is not supported with distributed divide and conquer under MPI.')
-         write(iOutfile,'("          calmp2divcon reads COdcsub and eValDCSub for every subsystem,")')
-         write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
-         write(iOutfile,'("          Run DC-MP2 on a single MPI rank, or gather those two arrays")')
-         write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
-         call quick_exit(iOutFile,1)
+   !
+   ! The condition is rank-local, and the rank that trips it is usually NOT
+   ! master: with np=1 on two ranks, rank 0 holds 1 of 1 and rank 1 holds 0 of
+   ! 1, so only rank 1 qualifies. Writing the diagnostic there sends it
+   ! nowhere useful -- iOutFile is never opened on a non-master rank, so
+   ! Fortran diverts the whole message to a stray "fort.2021" in the run
+   ! directory while the real .out file ends in "Normal Termination" and the
+   ! user sees only a bare MPI_ABORT with no reason given.
+   !
+   ! So agree on the condition across the communicator first, then let master
+   ! -- the only rank whose iOutFile is a real file -- do the writing, and
+   ! have every rank leave together.
+   idcdist_bad = 0
+   if (nfrags .lt. np) idcdist_bad = 1
+   nfrags_min = nfrags
+   if (bMPI) then
+      call MPI_ALLREDUCE(MPI_IN_PLACE, idcdist_bad, 1, mpi_integer, MPI_MAX, &
+                         quick_comm, quick_mpi_error)
+      call MPI_ALLREDUCE(MPI_IN_PLACE, nfrags_min, 1, mpi_integer, MPI_MIN, &
+                         quick_comm, quick_mpi_error)
+   endif
+
+   if (bMPI .and. idcdist_bad .eq. 1 .and. (quick_method%MP2 .or. &
+       quick_method%DCMP2only .or. quick_method%unrst)) then
+      if (master) then
+         if (quick_method%MP2 .or. quick_method%DCMP2only) then
+            call PrtErr(iOutFile,'DC-MP2 is not supported with distributed divide and conquer under MPI.')
+            write(iOutfile,'("          calmp2divcon reads COdcsub and eValDCSub for every subsystem,")')
+            write(iOutfile,'("          but the rank holding the fewest has ",i6," of ",i6,".")') nfrags_min, np
+            write(iOutfile,'("          Run DC-MP2 on a single MPI rank, or gather those two arrays")')
+            write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
+         else
+            call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
+            write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
+            write(iOutfile,'("          if(master) and indexes ODCSub, XDCSub, coDCSub and eValDCSub with")')
+            write(iOutfile,'("          the global subsystem number over do itt = 1, np, but the rank")')
+            write(iOutfile,'("          holding the fewest has ",i6," of ",i6,".")') nfrags_min, np
+            write(iOutfile,'("          Run UHF/UKS divide and conquer on a single MPI rank until")')
+            write(iOutfile,'("          dnc_uscf.f90 gets the same treatment as dnc_scf.f90.")')
+         endif
+         call flush(iOutFile)
       endif
-      if (quick_method%unrst) then
-         call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
-         write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
-         write(iOutfile,'("          if(master) and indexes ODCSub, XDCSub, coDCSub and eValDCSub with")')
-         write(iOutfile,'("          the global subsystem number over do itt = 1, np, but this rank")')
-         write(iOutfile,'("          only holds ",i6," of ",i6,".")') nfrags, np
-         write(iOutfile,'("          Run UHF/UKS divide and conquer on a single MPI rank until")')
-         write(iOutfile,'("          dnc_uscf.f90 gets the same treatment as dnc_scf.f90.")')
-         call quick_exit(iOutFile,1)
-      endif
+      ! Hold every rank until master's message is on disk. quick_exit calls
+      ! mpi_abort, which would otherwise be free to tear master down in the
+      ! middle of writing it.
+      call MPI_BARRIER(quick_comm, quick_mpi_error)
+      call quick_exit(iOutFile,1)
    endif
 #endif
 
