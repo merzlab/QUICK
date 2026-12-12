@@ -466,12 +466,35 @@
      endif
      if (.not. reported) then
         if (master) call cfmm_report_setup(iOutFile)
+        if (master) call dump_subsystems()
         reported = .true.
      endif
      cfmm_nq0 = cfmm_nquart
      cfmm_filter = .true.
      call cfmm_stats_reset()
   end subroutine dnc_cfmm_begin
+
+  ! diagnostic, with QUICK_CFMM_DUMP=1 (next to the CFMM dump files):
+  ! cfmm_dnc.dat, one line per subsystem: k, number of atoms, then the
+  ! atoms, core atoms given as negative numbers
+  subroutine dump_subsystems()
+     use quick_divcon_module, only: np, dcsub, dcsubn, dccore, dccoren
+     integer :: st, k, i, a, u
+     character(len=16) :: s
+     call get_environment_variable('QUICK_CFMM_DUMP', s, status=st)
+     if (st /= 0 .or. len_trim(s) == 0 .or. trim(s) == '0') return
+     open(newunit=u, file='cfmm_dnc.dat', status='replace')
+     do k = 1, np
+        write(u,'(i8,i8)', advance='no') k, dcsubn(k)
+        do i = 1, dcsubn(k)
+           a = dcsub(k,i)
+           if (any(dccore(k,1:dccoren(k)) == a)) a = -a
+           write(u,'(i8)', advance='no') a
+        enddo
+        write(u,*)
+     enddo
+     close(u)
+  end subroutine dump_subsystems
 
 
   subroutine dnc_cfmm_end()

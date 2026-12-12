@@ -496,7 +496,9 @@ contains
       if (cfmm_groups > 0) call build_groups()
       call build_tree()
       ! diagnostic: QUICK_CFMM_DUMP=1 writes cfmm_pairs.dat (pair: home atom,
-      ! partner atom, extent, Schwarz bound) and cfmm_atoms.dat (atom: x y z)
+      ! partner atom, extent, Schwarz bound, AO pairs na*nb), cfmm_atoms.dat
+      ! (atom: x y z, AOs on the atom) and cfmm_near.dat (atom, number of
+      ! near atoms, the near atoms; the atom itself included)
       block
          integer :: dmp, u
          dmp = 0
@@ -504,12 +506,23 @@ contains
          if (dmp /= 0 .and. master) then
             open(newunit=u, file='cfmm_pairs.dat', status='replace')
             do p = 1, quick_spl%npair
-               write(u,'(2i8,2es14.6)') cfmm_home(p), quick_basis%katom(quick_spl%jsh(p)), pext(p), quick_spl%q(p)
+               write(u,'(2i8,2es14.6,i6)') cfmm_home(p), quick_basis%katom(quick_spl%jsh(p)), pext(p), &
+                    quick_spl%q(p), na(p)*nb(p)
             enddo
             close(u)
             open(newunit=u, file='cfmm_atoms.dat', status='replace')
             do a = 1, natom
-               write(u,'(3es20.12)') xyz(:,a)
+               write(u,'(3es20.12,i6)') xyz(:,a), &
+                    quick_basis%last_basis_function(a) - quick_basis%first_basis_function(a) + 1
+            enddo
+            close(u)
+            open(newunit=u, file='cfmm_near.dat', status='replace')
+            do a = 1, natom
+               write(u,'(i8,i8)', advance='no') a, near_ptr(a+1) - near_ptr(a)
+               do k = near_ptr(a), near_ptr(a+1)-1
+                  write(u,'(i8)', advance='no') near_list(k)
+               enddo
+               write(u,*)
             enddo
             close(u)
          endif
