@@ -1356,12 +1356,6 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    !------------------------------------------------------------------
    etotal = 0.0d0
 
-   do ii=1,nbasis
-      do jj=1,nbasis
-         quick_qm_struct%dense(ii,jj)=0.0d0
-      enddo
-   enddo
-
    !--------------------------------------------
    ! Now Begin to transfer DENSE of subsystem to full system
    ! Puv(a)=2puv*sigma(fb(Ef-ei)*Cui(sub a)*Cvi(sub a)
@@ -1438,60 +1432,18 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
 
    !------------------------------------------------
    ! At this step, now we have Density matrix for subsystems for this cycle
-   ! What we want to do is to transfer them to full-system density matrix
+   ! What we want to do is to transfer them to full-system density matrix,
+   ! and find out how many electrons that density actually holds.
+   !
+   ! The accuracy of this step depends on the Fermi energy under the
+   ! normalization constraint. The count is measured once, from the density
+   ! that was actually assembled, rather than carried over from the factorized
+   ! count that drove the search. The two are the same sum and must agree, so
+   ! taking the verdict from the density means a mistake in the g_K index
+   ! mapping surfaces as a loud "did not converge" below instead of a quietly
+   ! wrong density.
    !------------------------------------------------
-   ! Xiao HE reconsider buffer area 07/17/2008
-#ifdef MPIV
-   do ifrag=1, mpi_dc_fragn(myrank)
-      itt = mpi_dc_frag(myrank, ifrag)
-#else
-   do itt=1,np
-      ifrag=itt
-#endif
-      Kstart1=0
-      do jtt=1,dcsubn(itt)
-         Iblockatom=dcsub(itt,jtt)
-         do itemp=quick_basis%first_basis_function(Iblockatom),quick_basis%last_basis_function(Iblockatom)
-            Kstart2=0
-            do jtt2=1,dcsubn(itt)
-               Jblockatom=dcsub(itt,jtt2)
-               if(dclogic(itt,jtt,jtt2).eq.0)then
-                  do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
-                     quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
-                           invdcoverlap(Iblockatom,Jblockatom)* &
-                           Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
-                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,ifrag)
-                  enddo
-               endif
-               Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1
-            enddo
-         enddo
-         Kstart1=Kstart1+quick_basis%last_basis_function(Iblockatom)-quick_basis%first_basis_function(Iblockatom)+1
-      enddo
-   enddo
-
-
-   !------------------------------------------------
-   ! The accuracy of this step is depend on the fermi energy with under normalization constraint
-   ! Now calculate normalization and compare with no. of elections to rule the accurate of fermi energy
-   !------------------------------------------------
-   ! Measured once, from the density that was actually assembled, rather than
-   ! carried over from the factorized count that drove the search. The two are
-   ! the same sum and must agree, so taking the verdict from the density means
-   ! a mistake in the g_K index mapping surfaces as a loud "did not converge"
-   ! below instead of a quietly wrong density.
-#ifdef MPIV
-   if (bMPI) then
-     call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%dense, nbasis*nbasis, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
-   endif
-#endif
-
-   temp=0.0d0
-   do i=1,nbasis
-      do j=1,nbasis
-         temp=temp+quick_qm_struct%dense(j,i)*quick_qm_struct%s(j,i)
-      enddo
-   enddo
+   call dc_assemble_density(temp)
 
    diff = abs(temp - elecs)
    fermidone = (diff < etoler)
@@ -1526,3 +1478,102 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    endif
 
 end subroutine fermiSCF
+
+!-----------------------------------------------------------------------!
+! dc_assemble_density                                                    !
+!                                                                       !
+! Build the global density from the per-subsystem densities:            !
+!                                                                       !
+!   dense(u,v) = sum_K invdcoverlap(atom_u,atom_v) * Pdcsub(u_K,v_K,K)  !
+!                                                                       !
+! invdcoverlap is a partition of unity -- the weights over the           !
+! subsystems covering a given pair sum to 1 -- so this reconstructs the  !
+! density rather than rescaling it. Pairs whose atoms share no subsystem,!
+! or whose block is masked by dclogic, are covered by no term at all and !
+! are dropped. That truncation IS the divide and conquer approximation,  !
+! not an artifact of this routine.                                       !
+!                                                                       !
+! Extracted from fermiSCF so the same assembly can serve a density that  !
+! did not come from a Fermi level search -- specifically the            !
+! subsystem-local MFCC guess (MFCCDC), which fills Pdcsub directly.      !
+! fermiSCF's behaviour is unchanged by the extraction.                   !
+!                                                                       !
+! nelec_recovered returns trace(DS) of the assembled density. Callers    !
+! compare it against the expected electron count; it is the one number   !
+! that catches an index-mapping mistake anywhere above.                  !
+!_______________________________________________________________________!
+
+subroutine dc_assemble_density(nelec_recovered)
+   use quick_divcon_module, only: np, dcsubn, dcsub, DCLogic, invDCOverlap, &
+                                   PDCSub, mpi_dc_fragn, mpi_dc_frag
+   use quick_basis_module, only: quick_basis, nbasis
+   use quick_calculated_module, only: quick_qm_struct
+   use quick_mpi_module, only: bMPI
+#if defined(MPIV)
+   use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_mpi_error
+   use mpi
+#endif
+   implicit none
+
+   double precision, intent(out) :: nelec_recovered
+
+   integer :: i, j, ii, jj, itt, ifrag, jtt, jtt2, itemp, jtemp
+   integer :: iblockatom, jblockatom, kstart1, kstart2, myrank
+#if defined(MPIV)
+   integer :: ierror
+#endif
+
+   myrank = 0
+#ifdef MPIV
+   if (bMPI) myrank = quick_comm_rank
+#endif
+
+   do ii=1,nbasis
+      do jj=1,nbasis
+         quick_qm_struct%dense(ii,jj)=0.0d0
+      enddo
+   enddo
+
+   ! Xiao HE reconsider buffer area 07/17/2008
+#ifdef MPIV
+   do ifrag=1, mpi_dc_fragn(myrank)
+      itt = mpi_dc_frag(myrank, ifrag)
+#else
+   do itt=1,np
+      ifrag=itt
+#endif
+      Kstart1=0
+      do jtt=1,dcsubn(itt)
+         Iblockatom=dcsub(itt,jtt)
+         do itemp=quick_basis%first_basis_function(Iblockatom),quick_basis%last_basis_function(Iblockatom)
+            Kstart2=0
+            do jtt2=1,dcsubn(itt)
+               Jblockatom=dcsub(itt,jtt2)
+               if(dclogic(itt,jtt,jtt2).eq.0)then
+                  do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
+                     quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
+                           invdcoverlap(Iblockatom,Jblockatom)* &
+                           Pdcsub(Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1, &
+                           Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1,ifrag)
+                  enddo
+               endif
+               Kstart2=Kstart2+quick_basis%last_basis_function(Jblockatom)-quick_basis%first_basis_function(Jblockatom)+1
+            enddo
+         enddo
+         Kstart1=Kstart1+quick_basis%last_basis_function(Iblockatom)-quick_basis%first_basis_function(Iblockatom)+1
+      enddo
+   enddo
+#ifdef MPIV
+   if (bMPI) then
+     call MPI_ALLREDUCE(MPI_IN_PLACE, quick_qm_struct%dense, nbasis*nbasis, mpi_double_precision, MPI_SUM, quick_comm, IERROR)
+   endif
+#endif
+
+   nelec_recovered = 0.0d0
+   do i=1,nbasis
+      do j=1,nbasis
+         nelec_recovered = nelec_recovered + quick_qm_struct%dense(j,i)*quick_qm_struct%s(j,i)
+      enddo
+   enddo
+
+end subroutine dc_assemble_density

@@ -22,7 +22,8 @@ FOR=$(FC) $(FFLAGS)
 
 DNC = $(objfolder)/dnc_scf.o $(objfolder)/dnc_scf_operator.o \
 	$(objfolder)/dnc_uscf.o $(objfolder)/dnc_uscf_operator.o \
-	$(objfolder)/inidivcon.o $(objfolder)/mfcc_init_guess.o $(objfolder)/mfcc_fragment_scf.o \
+	$(objfolder)/inidivcon.o $(objfolder)/mfcc_init_guess.o $(objfolder)/mfcc_local_guess.o \
+	$(objfolder)/mfcc_fragment_scf.o \
 	$(objfolder)/mfcc_reorder.o $(objfolder)/mfcc_start.o $(objfolder)/calmp2divcon.o \
 	$(objfolder)/dnc_shell.o
 

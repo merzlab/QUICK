@@ -116,6 +116,8 @@ module quick_method_module
         logical :: mfccfrag = .false.  ! fragment only, no SCF and no guess (MFCCFRAG)
         logical :: mfccrpt = .false.   ! reuse one SCF per repeated species (MFCC RPT)
         logical :: mfccchg = .false.   ! read per-residue charge overrides (MFCCCHG)
+        logical :: mfccdc = .false.    ! MFCC guess written straight into the divide
+                                       ! and conquer subsystem densities (MFCCDC)
         logical :: densdiis = .false.  ! DnC: Pulay mixing on the density instead
                                        ! of Fock DIIS on FDS-SDF (DENSDIIS)
         logical :: pairlist = .false.  ! DnC HF: shell-pair list and pattern screening (PAIRLIST)
@@ -300,6 +302,7 @@ module quick_method_module
             call MPI_BCAST(self%DIVCON,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%gpuOnTheFly,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%MFCC,1,mpi_logical,0,quick_comm,quick_mpi_error)
+            call MPI_BCAST(self%mfccdc,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%fragxyz,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mfccpure,1,mpi_logical,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(self%mfccfrag,1,mpi_logical,0,quick_comm,quick_mpi_error)
@@ -480,6 +483,7 @@ module quick_method_module
             if (self%mfccfrag) write(io,'(" MFCC FRAGMENTATION ONLY: NO SCF, NO INITIAL GUESS ")')
             if (self%mfccrpt) write(io,'(" REUSE ONE MFCC FRAGMENT SCF PER REPEATED SPECIES (RPT) ")')
             if (self%mfccchg) write(io,'(" PER-RESIDUE CHARGE OVERRIDES FROM <stem>.charges (MFCCCHG) ")')
+            if (self%mfccdc) write(io,'(" MFCC GUESS BUILT PER DIVIDE AND CONQUER SUBSYSTEM (MFCCDC) ")')
             if (self%densdiis) write(io,'(" DIIS ON THE DENSITY RESIDUAL (DIVIDE AND CONQUER) ")')
             if (self%pairlist) write(io,'(" SHELL-PAIR LIST AND PATTERN SCREENING (DIVIDE AND CONQUER) ")')
             if (self%cfmm .and. self%unrst) write(io,'(" CFMM: closed-shell HF only; not used for this", &
@@ -693,6 +697,15 @@ module quick_method_module
             ! benzamidine's amidinium carries a +1, and at charge 0 that
             ! fragment has an odd electron count and cannot be solved at all.
             if (found_keyword(keyWD,'MFCCCHG'))    self%mfccchg=.true.
+            ! MFCCDC builds the MFCC guess per divide and conquer subsystem rather
+            ! than as one global matrix. It implies MFCC, since the fragmentation
+            ! and the fragment SCFs it consumes live behind that flag, and clears
+            ! SAD for the same reason the MFCC branch does.
+            if (found_keyword(keyWD,'MFCCDC')) then
+                self%mfccdc=.true.
+                self%MFCC=.true.
+                self%SAD=.false.
+            endif
             if (found_keyword(keyWD,'DENSDIIS'))   self%densdiis=.true.
             if (found_keyword(keyWD,'PAIRLIST'))   self%pairlist=.true.
             if (found_keyword(keyWD,'CFMM'))       self%cfmm=.true.
@@ -1188,6 +1201,7 @@ module quick_method_module
             self%mfccfrag = .false.    ! fragment only, no SCF (MFCCFRAG)
             self%mfccrpt = .false.     ! reuse one SCF per repeated species (MFCC RPT)
             self%mfccchg = .false.     ! per-residue charge overrides (MFCCCHG)
+            self%mfccdc = .false.      ! per-subsystem MFCC guess (MFCCDC)
             self%densdiis = .false.    ! Pulay mixing on the density for DnC (DENSDIIS)
             self%pairlist = .false.    ! shell-pair list and pattern screening for DnC HF (PAIRLIST)
             self%cfmm = .false.        ! CFMM far-field Coulomb for DnC HF (CFMM)
@@ -1292,6 +1306,23 @@ module quick_method_module
             if (self%mfccchg .and. .not.self%MFCC) then
                 call PrtWrn(io,"MFCCCHG ONLY APPLIES TO THE MFCC GUESS AND IS IGNORED WITHOUT THE MFCC KEYWORD")
                 self%mfccchg = .false.
+            endif
+
+            ! MFCCDC writes into the divide and conquer subsystem densities, so
+            ! without DIVCON there are no subsystems to write into. Fall back to
+            ! the global MFCC guess rather than refusing the job: the result is a
+            ! correct calculation, just not the one that was asked for.
+            if (self%mfccdc .and. .not.self%DIVCON) then
+                call PrtWrn(io,"MFCCDC NEEDS DIVCON; FALLING BACK TO THE GLOBAL MFCC GUESS")
+                self%mfccdc = .false.
+            endif
+
+            ! Purification is a global McWeeny sweep over nbasis x nbasis, which is
+            ! exactly what MFCCDC exists to avoid. Refusing the combination keeps a
+            ! large job from quietly allocating eight nbasis^2 matrices.
+            if (self%mfccdc .and. self%mfccpure) then
+                call PrtWrn(io,"MFCCPURE IS GLOBAL AND IS IGNORED WITH MFCCDC")
+                self%mfccpure = .false.
             endif
 
             ! OPT not available for MP2
