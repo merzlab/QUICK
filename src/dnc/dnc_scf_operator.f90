@@ -215,7 +215,8 @@
      if(bMPI) then
         if (quick_spl%npair > 0) then
            ! pair-list build, bra pairs dealt round-robin over the ranks;
-           ! the far field (QUICK_CFMM) is added by the master only
+           ! the far field (QUICK_CFMM): each rank adds that of its own atoms
+           ! (dnc_cfmm_end), summed with the Fock matrix afterwards
            call dnc_cfmm_begin()
            call getCshellEriDCPairs(quick_comm_rank+1, quick_comm_size)
            call dnc_cfmm_end()
@@ -499,15 +500,20 @@
 
   subroutine dnc_cfmm_end()
      use quick_cfmm_module, only: cfmm_jfar, cfmm_filter, cfmm_nquart, cfmm_lmax, cfmm_pout, &
-          cfmm_nint_node, cfmm_nint_atom, cfmm_ladapt, cfmm_nterm, cfmm_cost_full, cfmm_cost_used, cfmm_stats_print
+          cfmm_nint_node, cfmm_nint_atom, cfmm_ladapt, cfmm_nterm, cfmm_cost_full, cfmm_cost_used, cfmm_stats_print, &
+          cfmm_stats, cfmm_st_n, cfmm_st_kb, cfmm_st_kmax
+     use iso_fortran_env, only: int64
      double precision :: t0, t1
      integer, save :: ncall = 0
-     integer :: stat
+     integer :: stat, pcheck
+     character(len=16) :: sval
 
      integer(kind=8) :: nq, nqsum
      character(len=24) :: cnq, cpout
 #ifdef MPIV
      integer :: ierr
+     integer(int64) :: stn(6)
+     double precision :: stkb(2), stkm(2)
 #endif
 
      if (.not. cfmm_prod) return
@@ -517,6 +523,17 @@
 #if defined MPIV && !defined CUDA_MPIV && !defined HIP_MPIV
      ! each rank computed its share of the exact quartets
      if (bMPI) call MPI_REDUCE(nq, nqsum, 1, MPI_INTEGER8, MPI_SUM, 0, quick_comm, ierr)
+     ! QUICK_CFMM_STATS: totals over the ranks (counters are reset each cycle)
+     if (bMPI .and. cfmm_stats) then
+        call MPI_REDUCE(cfmm_st_n, stn, 6, MPI_INTEGER8, MPI_SUM, 0, quick_comm, ierr)
+        call MPI_REDUCE(cfmm_st_kb, stkb, 2, MPI_DOUBLE_PRECISION, MPI_SUM, 0, quick_comm, ierr)
+        call MPI_REDUCE(cfmm_st_kmax, stkm, 2, MPI_DOUBLE_PRECISION, MPI_MAX, 0, quick_comm, ierr)
+        if (master) then
+           cfmm_st_n = stn
+           cfmm_st_kb = stkb
+           cfmm_st_kmax = stkm
+        endif
+     endif
 #endif
      ! Every rank adds the far field of its own atoms' pairs to its part of
      ! the Fock matrix; the parts are summed with the Fock matrix afterwards.
@@ -527,10 +544,12 @@
      if (.not. master) return
      ! |P| outside the density pattern (exactly 0 by construction): a dense
      ! nbasis^2 scan, so done in the first cycle only, or every cycle with
-     ! QUICK_CFMM_PCHECK=1
+     ! QUICK_CFMM_PCHECK=1 (a nonzero value)
      ncall = ncall + 1
-     call get_environment_variable('QUICK_CFMM_PCHECK', status=stat)
-     if (ncall == 1 .or. stat == 0 .or. stat == -1) then
+     pcheck = 0
+     call get_environment_variable('QUICK_CFMM_PCHECK', sval, status=stat)
+     if (stat == 0) read(sval, *, iostat=stat) pcheck
+     if (ncall == 1 .or. pcheck /= 0) then
         write(cpout,'(es10.3)') cfmm_pout(quick_qm_struct%dense)
      else
         cpout = '(not checked)'
@@ -540,7 +559,7 @@
      if (quick_method%bGPU) cnq = 'on the GPU'
 #endif
      write(iOutFile,'(" CFMM: exact quartets ",a,", far-field J cpu s ",f8.3, &
-          &" (",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",a)') &
+          &" (this rank: ",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",a)') &
           trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, trim(adjustl(cpout))
      call cfmm_stats_print(iOutFile)
      if (cfmm_ladapt .and. ncall == 1) write(iOutFile,'(" CFMM: order per term (QUICK_CFMM_LADAPT): ",i0, &
@@ -655,7 +674,7 @@
      ierr = 0
      call cfmm_setup(ierr)
      if (ierr /= 0) then
-        write(iOutFile,'(" CFMM CHECK: setup failed (QUICK_CFMM_L must be 0..20)")')
+        write(iOutFile,'(" CFMM CHECK: setup failed (QUICK_CFMM_L must be 0..20; or no spherical basis, CFMM_SPH)")')
         return
      endif
      if (.not. reported) then
