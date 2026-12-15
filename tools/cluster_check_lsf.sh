@@ -193,6 +193,9 @@ cp "$G" plain.in
 sed '1s/$/ PAIRLIST/' "$G" > pairlist.in
 sed '1s/$/ CFMM/' "$G" > cfmm.in
 cp cfmm.in cfmmov.in
+# option 1 + harmonic-reduced form with the quartet statistics (under MPI
+# the statistics are summed over the ranks)
+sed '1s/$/ CFMM CFMM_GROUPS=1 CFMM_HRED=1/' "$G" > cfmmst.in
 case $KIND in
   serial)  RUN="quick" ;;
   mpi)     RUN="$MPI_LAUNCH quick.MPI" ;;
@@ -201,10 +204,13 @@ case $KIND in
 esac
 for n in plain pairlist cfmm; do $RUN $n.in > $n.log 2>&1; done
 QUICK_CFMM_OVERLAP=1 $RUN cfmmov.in > cfmmov.log 2>&1
+QUICK_CFMM_STATS=1 $RUN cfmmst.in > cfmmst.log 2>&1
 REF=$(grep 'TOTAL ENERGY' "$TOP/test/saved/ene_gly6_rhf_sto3g_divcon_atom.out" | awk '{print $NF}')
 log "smoke test (gly6 DnC, reference $REF):"
-for n in plain pairlist cfmm cfmmov; do
+for n in plain pairlist cfmm cfmmov cfmmst; do
   log "  $n: E=$(grep 'TOTAL ENERGY' $n.out | awk '{print $NF}')  normal=$(grep -c 'Normal Termination' $n.out)" \
       "  pair-screening line: $(grep -c 'DnC PAIR SCREENING' $n.out)  CFMM lines: $(grep -c '^ CFMM' $n.out)"
 done
+log "  cfmmst, last cycle: $(grep '^ CFMM: exact quartets' cfmmst.out | tail -1 | sed 's/, max |P|.*//')"
+log "  cfmmst, last cycle: $(grep '^ CFMM STATS' cfmmst.out | tail -1 | sed 's/; exchange bound.*//')"
 log "done $(date)"
