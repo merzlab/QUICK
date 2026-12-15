@@ -14,6 +14,7 @@ every engine has the same names for them.
 import atexit as _atexit
 import copy as _copy
 import importlib as _importlib
+import itertools as _itertools
 import os as _os
 
 import numpy as _np
@@ -112,6 +113,26 @@ def mpi_size():
 # the next run()/job_open(), or in the exit hook below.
 _cleanup_due = False
 
+# QUICK holds one global state: the run (one-shot or persistent job) that some
+# engine set up last.  _state_owner is that engine's token.  An engine may
+# finalize the state only while it still owns it; once another engine has run,
+# the state is no longer its to free.  Tokens (not references) keep a collected
+# engine from being kept alive by this record.
+_engine_tokens = _itertools.count(1)
+_state_owner = None
+
+
+def _set_state_owner(token):
+    global _state_owner
+    _state_owner = token
+
+
+def _close_state():
+    """Finalize QUICK's global state, whoever set it up, and clear the owner."""
+    _set_state_owner(None)
+    if _mod.job_active:
+        _mod.job_close()
+
 
 def _request_cleanup():
     global _cleanup_due
@@ -122,14 +143,12 @@ def _run_due_cleanup():
     global _cleanup_due
     if _cleanup_due:
         _cleanup_due = False
-        if _mod.job_active:
-            _mod.job_close()
+        _close_state()
 
 
 def _mpi_exit_hook():
     # QUICK's finalize must run before mpi4py finalizes MPI; see _bind
-    if _mod.job_active:
-        _mod.job_close()
+    _close_state()
 
 
 def _checked(fn):
@@ -159,6 +178,7 @@ class _PyQuickEngine:
         self._point_charges = None   # (n, 4) array of x, y, z (Angstrom), q; or None
         self._ran     = False
         self._results = {}     # snapshot of results captured at end of run()
+        self._token   = next(_engine_tokens)   # identifies this engine as _state_owner
 
     # -- setup methods -------------------------------------------------------
 
@@ -261,6 +281,7 @@ class _PyQuickEngine:
         self._replay_setup()
         self._replay_point_charges()
         _checked(_mod.job_run)(jobtype, 1 if log else 0, int(max_cycles))
+        _set_state_owner(self._token)
         self._ran = True
         self._share_results()
 
@@ -289,6 +310,7 @@ class _PyQuickEngine:
         self._replay_setup()
         self._replay_point_charges()
         _checked(_mod.job_open)(1 if log else 0)
+        _set_state_owner(self._token)
 
     def job_step(self, geometry, gradient=False):
         """Run one geometry of the open job (reusing the density); snapshot results."""
@@ -301,6 +323,7 @@ class _PyQuickEngine:
 
     def job_close(self):
         """Finalize the open job and free the allocated memory."""
+        _set_state_owner(None)
         _checked(_mod.job_close)()
 
     def _share_results(self):
@@ -419,14 +442,15 @@ class _PyQuickEngine:
         return self.copy()
 
     def __del__(self):
-        # Only finalize QUICK if this object successfully ran a calculation.
+        # Only finalize QUICK if this object ran a calculation and QUICK still
+        # holds that run: if another engine has run since, the state is its own.
         # Under MPI, defer it to a point every rank reaches (see _request_cleanup).
         try:
-            if self._ran and _mod.job_active:
+            if self._ran and _state_owner == self._token and _mod.job_active:
                 if _MPI_BUILD:
                     _request_cleanup()
                 else:
-                    _mod.job_close()
+                    _close_state()
         except Exception:
             pass
 
