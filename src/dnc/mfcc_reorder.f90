@@ -26,6 +26,7 @@
 subroutine mfcc_check_atom_order(ierr)
    use quick_files_module, only: iOutFile, PDBFileName, baseinFileName
    use quick_mfcc_module, only: mfcc_perm, mfcc_reordered
+   use quick_mfcc_species_module, only: mfcc_upcase
    use quick_mpi_module, only: master
 #ifdef MPIV
    use quick_mpi_module, only: bMPI, quick_comm, quick_mpi_error
@@ -92,7 +93,12 @@ subroutine mfcc_check_atom_order(ierr)
             ! produced sub-molecules with an odd electron count. mfcc_element
             ! already handles the four character and leading digit forms, so
             ! use it rather than repeat a narrower rule here.
-            elem(nat) = mfcc_element(pdbline(13:16))
+            ! The element column, when the file writes one, is authoritative:
+            ! it is the only place a CHARMM ion says NA or CL rather than
+            ! leaving ' S' or ' C' in the name window.
+            elem(nat) = adjustl(pdbline(77:78))
+            call mfcc_upcase(elem(nat))
+            if (len_trim(elem(nat)) .eq. 0) elem(nat) = mfcc_element(pdbline(13:16))
             read(pdbline(31:54),'(3f8.3)') crd(1,nat),crd(2,nat),crd(3,nat)
          endif
       enddo

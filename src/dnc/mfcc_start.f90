@@ -29,6 +29,13 @@ subroutine mfcc(natomsaved)
    double precision,allocatable::coord(:,:)    ! cooridnates
    integer,allocatable::class(:),ttnumber(:)   ! class and residue number
    character*4,allocatable::atomname(:)        ! atom name
+   ! The element of each atom, taken from the pdb element column (77:78) when
+   ! the file supplies it and derived from the atom name only as a fallback.
+   ! The name is not a reliable source: a pdb right-justifies the symbol in
+   ! columns 13:14, but CHARMM names its monatomic ions SOD and CLA, which sit
+   ! in 14:16 and leave ' S' and ' C' in that window -- so sodium was read as
+   ! sulfur and chloride as carbon. The element column says NA and CL.
+   character*2,allocatable::atomelem(:)        ! element symbol, upper case
    character*4,allocatable::residue(:)         ! residue name (cols 18:21, see quick_mfcc_species_module)
    integer natomsaved
    integer,allocatable::mselectC(:),mselectN(:),mselectCA(:)
@@ -83,6 +90,7 @@ subroutine mfcc(natomsaved)
    allocate(class(number))
    allocate(ttnumber(number))
    allocate(atomname(number))
+   allocate(atomelem(number))
    allocate(residue(number))
 
    allocate(mselectC(number))
@@ -118,6 +126,9 @@ subroutine mfcc(natomsaved)
      ! and ' N  ' including the leading blank, which is what keeps a carbon
      ! named 'C' in a ligand from being read as a backbone carbonyl.
      residue(i) = adjustl(residue(i))
+     atomelem(i) = adjustl(pdbline(77:78))
+     call mfcc_upcase(atomelem(i))
+     if (len_trim(atomelem(i)) .eq. 0) atomelem(i) = atomelem(i)
 ! Residue sequence number is columns 23-26 of a pdb ATOM record. Reading it as
 ! 3x,I3 skips column 23 and takes only 24-26, so anything past residue 999 comes
 ! back silently truncated to its last three digits: T4-Lysozyme's last water,
@@ -153,10 +164,10 @@ subroutine mfcc(natomsaved)
    sspart = 0
    nss = 0
    do i = 1, number
-     if (mfcc_element(atomname(i)) .ne. 'S ') cycle
+     if (atomelem(i) .ne. 'S ') cycle
      if (sspart(i) .ne. 0) cycle
      do j = i+1, number
-       if (mfcc_element(atomname(j)) .ne. 'S ') cycle
+       if (atomelem(j) .ne. 'S ') cycle
        if (sspart(j) .ne. 0) cycle
        ssd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                  + (coord(3,i)-coord(3,j))**2)
@@ -476,8 +487,8 @@ subroutine mfcc(natomsaved)
   ! same arithmetic as before for files with nothing in front of the chain.
   do kk=pep_first,mm-1
  write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-      mfccatomxiao(kk-pep_first+1,1)=mfcc_element(atomname(kk))
+      atomelem(kk),(coord(j,kk),j=1,3)
+      mfccatomxiao(kk-pep_first+1,1)=atomelem(kk)
       do j=1,3
         mfcccord(j,kk-pep_first+1,1)=coord(j,kk)
       enddo
@@ -558,8 +569,8 @@ subroutine mfcc(natomsaved)
 
     do kk=mmm,nn-1
       write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-      mfccatomxiao(kk-mmm+2,k)=mfcc_element(atomname(kk))
+      atomelem(kk),(coord(j,kk),j=1,3)
+      mfccatomxiao(kk-mmm+2,k)=atomelem(kk)
       do j=1,3
         mfcccord(j,kk-mmm+2,k)=coord(j,kk)
       enddo
@@ -610,9 +621,9 @@ subroutine mfcc(natomsaved)
 
    do kk=mm,nn-1
       write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
+      atomelem(kk),(coord(j,kk),j=1,3)
 
-      mfccatomxiao(kk-mm+2,k)=mfcc_element(atomname(kk))
+      mfccatomxiao(kk-mm+2,k)=atomelem(kk)
       do j=1,3
         mfcccord(j,kk-mm+2,k)=coord(j,kk)
       enddo
@@ -676,9 +687,9 @@ subroutine mfcc(natomsaved)
 
   do kk=mmm,pep_last
     write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-     mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
+     atomelem(kk),(coord(j,kk),j=1,3)
 
-     mfccatomxiao(kk-mmm+2,npmfcc)=mfcc_element(atomname(kk))
+     mfccatomxiao(kk-mmm+2,npmfcc)=atomelem(kk)
      do j=1,3
        mfcccord(j,kk-mmm+2,npmfcc)=coord(j,kk)
      enddo
@@ -716,9 +727,9 @@ subroutine mfcc(natomsaved)
 
    do kk=mm,pep_last
     write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-     mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
+     atomelem(kk),(coord(j,kk),j=1,3)
 
-    mfccatomxiao(kk-mm+2,npmfcc)=mfcc_element(atomname(kk))
+    mfccatomxiao(kk-mm+2,npmfcc)=atomelem(kk)
     do j=1,3
       mfcccord(j,kk-mm+2,npmfcc)=coord(j,kk)
     enddo
@@ -774,8 +785,8 @@ subroutine mfcc(natomsaved)
 
    do kk=mmm,nn-1
     write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-    mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-    mfccatomxiaocap(kk-mmm+2,k)=mfcc_element(atomname(kk))
+    atomelem(kk),(coord(j,kk),j=1,3)
+    mfccatomxiaocap(kk-mmm+2,k)=atomelem(kk)
     do j=1,3
       mfcccordcap(j,kk-mmm+2,k)=coord(j,kk)
     enddo
@@ -822,8 +833,8 @@ subroutine mfcc(natomsaved)
 
      do kk=mm,nn-1
        write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-       mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-       mfccatomxiaocap(kk-mm+2,k)=mfcc_element(atomname(kk))
+       atomelem(kk),(coord(j,kk),j=1,3)
+       mfccatomxiaocap(kk-mm+2,k)=atomelem(kk)
        do j=1,3
          mfcccordcap(j,kk-mm+2,k)=coord(j,kk)
        enddo
@@ -881,7 +892,7 @@ subroutine mfcc(natomsaved)
     if (chgunknown) nunk = nunk + 1
 
     do kk = xfirst(kx), xlast(kx)
-      mfccatomxiao(kk-xfirst(kx)+1,k) = mfcc_element(atomname(kk))
+      mfccatomxiao(kk-xfirst(kx)+1,k) = atomelem(kk)
       do j = 1, 3
         mfcccord(j,kk-xfirst(kx)+1,k) = coord(j,kk)
       enddo
@@ -1067,12 +1078,12 @@ subroutine mfcc(natomsaved)
       irep = 0
       do i = 1, number
         if (class(i).ne.ires) cycle
-        if (mfcc_element(atomname(i)).ne.'N ') cycle
+        if (atomelem(i).ne.'N ') cycle
         if (atomname(i).eq.' N  ') cycle          ! backbone amide
         nsc = nsc + 1
         if (irep.eq.0) irep = i
         do j = 1, number
-          if (mfcc_element(atomname(j)).ne.'H ') cycle
+          if (atomelem(j).ne.'H ') cycle
           dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                    + (coord(3,i)-coord(3,j))**2)
           if (dd.le.HB) nh = nh + 1
@@ -1103,11 +1114,11 @@ subroutine mfcc(natomsaved)
         irep = 0
         do i = 1, number
           if (class(i).ne.ires) cycle
-          if (mfcc_element(atomname(i)).ne.'O ') cycle
+          if (atomelem(i).ne.'O ') cycle
           if (atomname(i).eq.' O  ' .or. trim(adjustl(atomname(i))).eq.'OXT') cycle
           if (irep.eq.0) irep = i
           do j = 1, number
-            if (mfcc_element(atomname(j)).ne.'H ') cycle
+            if (atomelem(j).ne.'H ') cycle
             dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                      + (coord(3,i)-coord(3,j))**2)
             if (dd.le.HB) nh = nh + 1
@@ -1127,7 +1138,7 @@ subroutine mfcc(natomsaved)
       if (class(i).ne.1 .or. atomname(i).ne.' N  ') cycle
       irep = i
       do j = 1, number
-        if (mfcc_element(atomname(j)).ne.'H ') cycle
+        if (atomelem(j).ne.'H ') cycle
         dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                  + (coord(3,i)-coord(3,j))**2)
         if (dd.le.HB) nterm_h = nterm_h + 1
@@ -1141,7 +1152,7 @@ subroutine mfcc(natomsaved)
       if (trim(adjustl(atomname(i))).ne.'OXT') cycle
       nh = 0
       do j = 1, number
-        if (mfcc_element(atomname(j)).ne.'H ') cycle
+        if (atomelem(j).ne.'H ') cycle
         dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                  + (coord(3,i)-coord(3,j))**2)
         if (dd.le.HB) nh = nh + 1
@@ -1383,9 +1394,9 @@ subroutine mfcc(natomsaved)
 
   do kk=mm,nnn-1
      write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-     mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-     mfccatomxiaocon(kk-mm+2,kxiao)=mfcc_element(atomname(kk))
-     mfccatomxiaoconi(kk-mm+2,kxiao)=mfcc_element(atomname(kk))
+     atomelem(kk),(coord(j,kk),j=1,3)
+     mfccatomxiaocon(kk-mm+2,kxiao)=atomelem(kk)
+     mfccatomxiaoconi(kk-mm+2,kxiao)=atomelem(kk)
 
      do j=1,3
        mfcccordcon(j,kk-mm+2,kxiao)=coord(j,kk)
@@ -1451,9 +1462,9 @@ subroutine mfcc(natomsaved)
 
     do kk=mmm,nnn-1
       write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-      mfccatomxiaocon2(kk-mmm+2,kxiao)=mfcc_element(atomname(kk))
-      mfccatomxiaoconj(kk-mmm+2,kxiao)=mfcc_element(atomname(kk))
+      atomelem(kk),(coord(j,kk),j=1,3)
+      mfccatomxiaocon2(kk-mmm+2,kxiao)=atomelem(kk)
+      mfccatomxiaoconj(kk-mmm+2,kxiao)=atomelem(kk)
 
       do j=1,3
         mfcccordcon2(j,kk-mmm+2,kxiao)=coord(j,kk)
@@ -1929,12 +1940,20 @@ end
 !                                                                       !
 ! A pdb right justifies the element symbol in columns 13-14, which is    !
 ! why characters 1-2 of this field usually give it directly. But a name  !
-! needing all four characters starts in column 13 instead, and in a      !
-! protein those are always hydrogens: HD11, HG12, HH21, HB13 and so on.  !
-! Taking characters 1-2 there returns 'HD', 'HG' or 'HH', which are not  !
-! elements, and the fragment then carries a bogus atom type. A glycine   !
-! only system never exposes this, since glycine has no branched side     !
-! chain and so no four character hydrogen name.                          !
+! needing all four characters starts in column 13 instead, and taking    !
+! characters 1-2 there picks up part of the name as part of the symbol.  !
+! In a protein those names are the branched hydrogens HD11, HG12, HH21,  !
+! HB13, which came back as 'HD', 'HG' and 'HH'; in a membrane they are   !
+! also the acyl chain carbons C210 and C310, which came back as 'C2' and !
+! 'C3'. None of those are elements, so the fragment either carried a     !
+! bogus atom type or failed outright. A glycine only system never        !
+! exposes this: glycine has no branched side chain, so no name in it     !
+! ever reaches four characters.                                          !
+!                                                                       !
+! Since the symbol is right justified in 13-14, a two letter element has !
+! at most two characters left for the rest of the name and can never     !
+! fill the field, so a four character name always belongs to a one       !
+! letter element and its first character is the symbol.                  !
 !                                                                       !
 ! The older style that puts the branch digit first (1HB, 2HG1) is        !
 ! handled too: a leading digit only ever appears on a hydrogen.          !
@@ -1949,8 +1968,17 @@ function mfcc_element(nm) result(el)
   nmt = adjustl(nm)
   if (nmt(1:1).ge.'0' .and. nmt(1:1).le.'9') then
      el = 'H '
-  else if (len_trim(nmt).eq.4 .and. nmt(1:1).eq.'H') then
-     el = 'H '
+  else if (len_trim(nmt).eq.4) then
+     ! A name that fills all four columns starts in column 13, so the two
+     ! character window used below would take a digit with it. In a pdb only a
+     ! one letter element has a name this long -- the symbol is right-justified
+     ! in columns 13:14, so a two letter element leaves at most two characters
+     ! for the rest of the name -- which makes the first character the element.
+     ! This used to be restricted to names beginning with H, which covered the
+     ! methyl and amide hydrogens (HG11, HE21) but not the lipid acyl chains:
+     ! C210 and C310 came back as the symbols C2 and C3, so every phospholipid
+     ! failed with an unrecognised element.
+     el = nmt(1:1)//' '
   else
      el = adjustl(nm(1:2))
   endif

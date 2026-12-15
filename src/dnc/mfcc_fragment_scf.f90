@@ -1009,6 +1009,10 @@ subroutine mfcc_symbol_to_z(sym,iz,ierr)
    enddo
 
    call PrtErr(iOutFile,'Unrecognised element symbol in an MFCC fragment.')
+   ! Name it. The symbol is derived from the pdb atom name, so a bad one means
+   ! a name this code does not know how to read rather than a real element, and
+   ! without printing it there is nothing to go on.
+   write(iOutFile,'("   symbol read as [",a,"], from the pdb atom name field")') want
    ierr = 44
 
 end subroutine mfcc_symbol_to_z
