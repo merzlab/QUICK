@@ -19,7 +19,7 @@
 module quick_mfcc_species_module
    implicit none
    private
-   public :: mfcc_is_amino_acid, mfcc_species_charge, mfcc_species_kind
+   public :: mfcc_is_amino_acid, mfcc_species_charge, mfcc_species_kind, mfcc_upcase
    public :: mfcc_chg_read, mfcc_chg_lookup, mfcc_chg_free
    public :: mfcc_chg_n, mfcc_chg_name, mfcc_chg_seq, mfcc_chg_val, mfcc_chg_used
 
@@ -37,7 +37,7 @@ module quick_mfcc_species_module
    ! user state the charge of any residue by name and number.            !
    !--------------------------------------------------------------------!
    integer :: mfcc_chg_n = 0
-   character(len=3), allocatable :: mfcc_chg_name(:)
+   character(len=4), allocatable :: mfcc_chg_name(:)
    integer, allocatable :: mfcc_chg_seq(:)
    integer, allocatable :: mfcc_chg_val(:)
    ! Set when an entry has been matched to a residue, so mfcc_start can
@@ -56,13 +56,33 @@ module quick_mfcc_species_module
    ! chain residues; omitting them put every histidine of a CHARMM-prepared
    ! structure into the standalone-fragment list and broke the backbone scan
    ! at each one.
+   !
+   ! Residue names are held in four characters, not three. The pdb standard
+   ! puts the name in columns 18:20, but CHARMM and the force fields derived
+   ! from it write four-character names into 18:21 -- POPC, POPS, CHL1, TIP3,
+   ! PAPC, SDPC, PSPC. Reading only three characters mapped POPC and POPS both
+   ! onto POP, and those two differ in exactly the thing that matters: POPS
+   ! carries -1 and POPC is neutral, so a membrane of 57 POPC and 20 POPS lost
+   ! 20 units of charge with nothing left in the name to recover it from.
+   ! Three-character names simply occupy the first three and compare the same,
+   ! because every name here is left-justified by adjustl before use.
    integer, parameter :: NAA = 40
-   character(len=3), parameter :: AA_NAMES(NAA) = [ character(len=3) :: &
+   character(len=4), parameter :: AA_NAMES(NAA) = [ character(len=4) :: &
       'ALA','ARG','ASN','ASP','CYS','GLN','GLU','GLY','HIS','ILE', &
       'LEU','LYS','MET','PHE','PRO','SER','THR','TRP','TYR','VAL', &
       'LYN','HID','HIE','HIP','CYX','CYM','ASH','GLH','HYP','ARN', &
       'ACE','NME','NHE','TYM','SEC','PYL','MSE', &
       'HSD','HSE','HSP' ]
+
+   ! Water, by every name the common force fields give it. TIP3 and TIP4 used
+   ! to be matched only by accident: the name was read three characters wide,
+   ! so TIP3 arrived as TIP and hit the entry below it. Once the name is read
+   ! in full that coincidence disappears, and the four-character spellings have
+   ! to be listed explicitly or every water in a CHARMM file stops being
+   ! recognised as solvent.
+   integer, parameter :: NSOLV = 10
+   character(len=4), parameter :: SOLV_NAMES(NSOLV) = [ character(len=4) :: &
+      'WAT','HOH','SOL','T3P','TIP','TIP3','TIP4','TIP5','SPC','SPCE' ]
 
 contains
 
@@ -72,11 +92,11 @@ contains
    logical function mfcc_is_amino_acid(resnm) result(isaa)
       implicit none
       character(len=*), intent(in) :: resnm
-      character(len=3) :: r
+      character(len=4) :: r
       integer :: i
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
       isaa = .false.
       do i = 1, NAA
          if (r .eq. AA_NAMES(i)) then
@@ -95,19 +115,20 @@ contains
       implicit none
       character(len=*), intent(in) :: resnm
       integer, intent(in) :: nat
-      character(len=3) :: r
+      character(len=4) :: r
+      integer :: i
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
 
-      if (r.eq.'WAT' .or. r.eq.'HOH' .or. r.eq.'SOL' .or. r.eq.'T3P' .or. &
-          r.eq.'TIP') then
-         kind = 1
-      else if (nat .eq. 1) then
-         kind = 2
-      else
-         kind = 3
-      endif
+      kind = 3
+      do i = 1, NSOLV
+         if (r .eq. SOLV_NAMES(i)) then
+            kind = 1
+            return
+         endif
+      enddo
+      if (nat .eq. 1) kind = 2
    end function mfcc_species_kind
 
 
@@ -125,26 +146,30 @@ contains
       character(len=*), intent(in) :: resnm
       integer, intent(in) :: nat
       logical, intent(out) :: unknown
-      character(len=3) :: r
+      character(len=4) :: r
+      integer :: i
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
       unknown = .false.
       chg = 0
 
-      ! Solvent and hydroxide are named independently of their atom count.
-      select case (r)
-      case ('WAT','HOH','SOL','T3P','TIP')
-         chg = 0
-         return
-      case ('OH')
+      ! Solvent and hydroxide are named independently of their atom count, so
+      ! they are settled before the monatomic guard below.
+      do i = 1, NSOLV
+         if (r .eq. SOLV_NAMES(i)) then
+            chg = 0
+            return
+         endif
+      enddo
+      if (r .eq. 'OH') then
          chg = -1
          return
-      end select
+      endif
 
       ! Everything below is a monatomic ion, so a residue carrying more than
       ! one atom cannot be one however it is named. The guard matters because
-      ! these three-letter names are not unique across conventions: CLA is
+      ! these short names are not unique across conventions: CLA is
       ! chloride in CHARMM but chlorophyll a in the PDB chemical component
       ! dictionary, and CA is calcium in the PDB but reads as an alpha carbon
       ! elsewhere. Requiring nat == 1 makes the wrong reading impossible
@@ -198,7 +223,7 @@ contains
       integer, intent(inout) :: ierr
 
       character(len=200) :: line
-      character(len=3) :: nm
+      character(len=4) :: nm
       integer :: ios, nline, k, iseq, ival, ia, j
       logical :: exists
 
@@ -221,7 +246,7 @@ contains
                ierr = 34
                return
             endif
-            mfcc_chg_name = '   '
+            mfcc_chg_name = '    '
             mfcc_chg_seq = 0
             mfcc_chg_val = 0
             mfcc_chg_used = .false.
@@ -253,7 +278,7 @@ contains
                ierr = 49
                return
             endif
-            call mfcc_upcase3(nm)
+            call mfcc_upcase(nm)
             mfcc_chg_name(nline) = nm
             mfcc_chg_seq(nline) = iseq
             mfcc_chg_val(nline) = ival
@@ -298,18 +323,18 @@ contains
       character(len=*), intent(in) :: resnm
       integer, intent(out) :: chg
       logical, intent(out) :: found, mismatch
-      character(len=3), intent(out) :: nameref
+      character(len=4), intent(out) :: nameref
       integer :: k
-      character(len=3) :: r
+      character(len=4) :: r
 
       chg = 0
       found = .false.
       mismatch = .false.
-      nameref = '   '
+      nameref = '    '
       if (mfcc_chg_n .le. 0) return
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
 
       do k = 1, mfcc_chg_n
          if (mfcc_chg_seq(k) .ne. iseq) cycle
@@ -334,14 +359,16 @@ contains
    end subroutine mfcc_chg_free
 
 
-   subroutine mfcc_upcase3(r)
+   ! Length-agnostic: it was fixed at three characters, which silently left the
+   ! fourth character of a CHARMM residue name in whatever case the file used.
+   subroutine mfcc_upcase(r)
       implicit none
-      character(len=3), intent(inout) :: r
+      character(len=*), intent(inout) :: r
       integer :: i, ic
-      do i = 1, 3
+      do i = 1, len(r)
          ic = ichar(r(i:i))
          if (ic .ge. 97 .and. ic .le. 122) r(i:i) = char(ic-32)
       enddo
-   end subroutine mfcc_upcase3
+   end subroutine mfcc_upcase
 
 end module quick_mfcc_species_module

@@ -9,7 +9,7 @@ subroutine mfcc(natomsaved)
    use quick_molspec_module, only: quick_molspec
    use quick_mfcc_species_module, only: mfcc_is_amino_acid, mfcc_species_charge, mfcc_species_kind, &
                                  mfcc_chg_read, mfcc_chg_lookup, mfcc_chg_n, mfcc_chg_name, &
-                                 mfcc_chg_seq, mfcc_chg_val, mfcc_chg_used
+                                 mfcc_chg_seq, mfcc_chg_val, mfcc_chg_used, mfcc_upcase
    use quick_mfcc_module
    use quick_mfcc_repeat_module, only: mfcc_rpt_assign, mfcc_rpt_dealloc, mfcc_rpt_done, &
                                        mfcc_rpt_nrep, mfcc_rpt_repof
@@ -29,7 +29,7 @@ subroutine mfcc(natomsaved)
    double precision,allocatable::coord(:,:)    ! cooridnates
    integer,allocatable::class(:),ttnumber(:)   ! class and residue number
    character*4,allocatable::atomname(:)        ! atom name
-   character*3,allocatable::residue(:)         ! residue name
+   character*4,allocatable::residue(:)         ! residue name (cols 18:21, see quick_mfcc_species_module)
    integer natomsaved
    integer,allocatable::mselectC(:),mselectN(:),mselectCA(:)
    character*80 :: pdbline                     ! raw PDB record buffer
@@ -44,7 +44,7 @@ subroutine mfcc(natomsaved)
    integer, allocatable :: xresof(:)           ! resSeq -> standalone fragment index, 0 if peptide
    integer, allocatable :: xfirst(:), xlast(:) ! atom range of each standalone fragment
    integer, allocatable :: xseq(:)             ! pdb resSeq of each standalone fragment
-   character(len=3), allocatable :: xname(:)   ! residue name of each standalone fragment
+   character(len=4), allocatable :: xname(:)   ! residue name of each standalone fragment
    ! MFCCCHG charge overrides
    integer :: chgovr, ichg, ip, ifirst, nchgapp, chgtot, nhit
    ! Disulfide bridges. sspart(i) is the atom index of the sulfur that atom i is
@@ -57,7 +57,7 @@ subroutine mfcc(natomsaved)
    ! non-bonded S..S contact, which does not come within 3 Angstrom.
    double precision, parameter :: SS_MAX = 2.5d0
    logical :: ovrfound, ovrbad
-   character(len=3) :: ovrname
+   character(len=4) :: ovrname
    integer :: maxres, ires2, npep, nxtra, pep_first, pep_last
    integer, allocatable :: natres(:)
    integer :: nsolv, nion, nlig, nunk, kx, nat_x
@@ -111,14 +111,22 @@ subroutine mfcc(natomsaved)
      if (pdbline(1:4).ne.'ATOM'.and.pdbline(1:6).ne.'HETATM') cycle
      i=i+1
      read(pdbline,100)sn(i),ttnumber(i),atomname(i),residue(i),class(i),(coord(j,i),j=1,3)
+     ! Left-justify the residue name so everything downstream can compare it
+     ! against a plain literal. The pdb standard right-justifies a name shorter
+     ! than the field, so calcium is written ' CA' and would never equal 'CA'.
+     ! atomname is deliberately left alone: the backbone scan matches ' C  '
+     ! and ' N  ' including the leading blank, which is what keeps a carbon
+     ! named 'C' in a ligand from being read as a backbone carbonyl.
+     residue(i) = adjustl(residue(i))
 ! Residue sequence number is columns 23-26 of a pdb ATOM record. Reading it as
 ! 3x,I3 skips column 23 and takes only 24-26, so anything past residue 999 comes
 ! back silently truncated to its last three digits: T4-Lysozyme's last water,
 ! residue 9382, was read as 382. Every residue above 999 then collapses onto a
-! wrong, already-occupied residue index. 2x,I4 skips the blank and the chain id
-! and reads the whole field. Files with 999 residues or fewer parse identically
-! either way, since column 23 is blank for them.
-100  format(a6,1x,I4,1x,a4,1x,a3,2x,I4,4x,3f8.3)
+! wrong, already-occupied residue index. Reading the name as a4 takes columns
+! 18:21, so the following 1x skips the chain id in column 22 and I4 reads the
+! whole 23:26 field. Files with 999 residues or fewer parse identically either
+! way, since column 23 is blank for them.
+100  format(a6,1x,I4,1x,a4,1x,a4,1x,I4,4x,3f8.3)
    enddo
    close(iPDBFile)
 
@@ -156,7 +164,7 @@ subroutine mfcc(natomsaved)
          sspart(i) = j
          sspart(j) = i
          nss = nss + 1
-         write(ioutfile,'(" MFCC disulfide: atoms ",i7," and ",i7,"  (",a3,i5," - ",a3,i5,")  ", &
+         write(ioutfile,'(" MFCC disulfide: atoms ",i7," and ",i7,"  (",a4,i5," - ",a4,i5,")  ", &
                &f6.3," A")') i,j,residue(i),class(i),residue(j),class(j),ssd
          exit
        endif
@@ -216,7 +224,7 @@ subroutine mfcc(natomsaved)
     do ichg = 1, mfcc_chg_n
       if (mfcc_chg_seq(ichg) .lt. 1 .or. mfcc_chg_seq(ichg) .gt. maxres) then
         call PrtErr(iOutFile,'A charge override names a residue number that is not in the pdb.')
-        write(ioutfile,'("   ",a3,1x,i0,1x,i0,"   (pdb residue numbers run 1 ..",i0,")")') &
+        write(ioutfile,'("   ",a4,1x,i0,1x,i0,"   (pdb residue numbers run 1 ..",i0,")")') &
               mfcc_chg_name(ichg), mfcc_chg_seq(ichg), mfcc_chg_val(ichg), maxres
         call quick_exit(iOutFile,1)
       endif
@@ -288,7 +296,7 @@ subroutine mfcc(natomsaved)
       call PrtErr(iOutFile,'Peptide and non-peptide atoms are interleaved in this pdb. &
             &MFCC cuts fragments as contiguous atom ranges, so the chain must be one &
             &unbroken block of atoms.')
-      write(ioutfile,'(" First offending atom: ",i8,"  residue ",a3)') i, residue(i)
+      write(ioutfile,'(" First offending atom: ",i8,"  residue ",a4)') i, residue(i)
       call quick_exit(iOutFile,1)
     endif
   enddo
@@ -862,7 +870,7 @@ subroutine mfcc(natomsaved)
       if (ovrfound) then
         if (ovrbad) then
           call PrtErr(iOutFile,'A charge override names the wrong residue for that number.')
-          write(ioutfile,'("   the file says residue ",i0," is ",a3,", the pdb says it is ",a3)') &
+          write(ioutfile,'("   the file says residue ",i0," is ",a4,", the pdb says it is ",a4)') &
                 xseq(kx), ovrname, xname(kx)
           call quick_exit(iOutFile,1)
         endif
@@ -950,7 +958,7 @@ subroutine mfcc(natomsaved)
           call mfcc_chg_lookup(xseq(kx), xname(kx), chgovr, ovrfound, ovrbad, ovrname)
           if (ovrfound) cycle
         endif
-        write(ioutfile,'("|            ",a3,"  (",i6," atoms)")') xname(kx), nat_x
+        write(ioutfile,'("|            ",a4,"  (",i6," atoms)")') xname(kx), nat_x
       endif
     enddo
     write(ioutfile,'(a)')
@@ -1040,7 +1048,7 @@ subroutine mfcc(natomsaved)
   block
     integer, allocatable :: atomchg(:)
     integer :: ires, nh, irep, nsc, ia
-    character(len=3) :: rnm
+    character(len=4) :: rnm
     character(len=2), external :: mfcc_element
     double precision :: dd
     ! Generous X-H covalent cutoff: the longest is about 1.09 A (C-H) and the
@@ -1172,7 +1180,7 @@ subroutine mfcc(natomsaved)
         ! the number cannot quietly charge a different residue.
         if (mfcc_chg_name(ichg) .ne. adjustl(residue(ifirst))) then
           call PrtErr(iOutFile,'A charge override names the wrong residue for that number.')
-          write(ioutfile,'("   the file says residue ",i0," is ",a3,", the pdb says it is ",a3)') &
+          write(ioutfile,'("   the file says residue ",i0," is ",a4,", the pdb says it is ",a4)') &
                 mfcc_chg_seq(ichg), mfcc_chg_name(ichg), adjustl(residue(ifirst))
           call quick_exit(iOutFile,1)
         endif
@@ -1195,14 +1203,14 @@ subroutine mfcc(natomsaved)
         do ires = 1, npmfcc
           if (ifirst .ge. matomstart(ires) .and. ifirst .le. matomfinal(ires)) then
             nhit = nhit + 1
-            write(ioutfile,'("   residue ",i0," (",a3,") charge ",i0," -> fragment ",i0)') &
+            write(ioutfile,'("   residue ",i0," (",a4,") charge ",i0," -> fragment ",i0)') &
                   mfcc_chg_seq(ichg), adjustl(residue(ifirst)), mfcc_chg_val(ichg), ires
           endif
         enddo
         do ires = 1, nmfcccap
           if (ifirst .ge. matomstartcap(ires) .and. ifirst .le. matomfinalcap(ires)) then
             nhit = nhit + 1
-            write(ioutfile,'("   residue ",i0," (",a3,") charge ",i0," -> cap ",i0)') &
+            write(ioutfile,'("   residue ",i0," (",a4,") charge ",i0," -> cap ",i0)') &
                   mfcc_chg_seq(ichg), adjustl(residue(ifirst)), mfcc_chg_val(ichg), ires
           endif
         enddo
@@ -1242,7 +1250,7 @@ subroutine mfcc(natomsaved)
       do ichg = 1, mfcc_chg_n
         if (.not.mfcc_chg_used(ichg)) then
           call PrtErr(iOutFile,'A charge override matched no residue in the structure.')
-          write(ioutfile,'("   ",a3,1x,i0,1x,i0)') mfcc_chg_name(ichg), &
+          write(ioutfile,'("   ",a4,1x,i0,1x,i0)') mfcc_chg_name(ichg), &
                 mfcc_chg_seq(ichg), mfcc_chg_val(ichg)
           call quick_exit(iOutFile,1)
         endif
@@ -1584,7 +1592,7 @@ subroutine mfcc_write_frag_xyz(iunit,collapse,xname)
    logical, intent(in) :: collapse
    ! The residue name of each standalone fragment. A local of mfcc(), which is
    ! the only caller, so it is passed rather than promoted to module state.
-   character(len=3), intent(in) :: xname(*)
+   character(len=4), intent(in) :: xname(*)
 
    integer :: k, i, kx, ir, nkept
 
@@ -1612,24 +1620,24 @@ subroutine mfcc_write_frag_xyz(iunit,collapse,xname)
 
       write(iunit,'(i8)') mfccatom(k)
       if (.not.collapse) then
-         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a3," | atoms ",i0, &
+         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a4," | atoms ",i0, &
                &" | charge ",i0)') kx,nmfccextra,xname(kx),mfccatom(k),mfcccharge(k)
       else if (mfcc_rpt_repof(kx) .lt. 0) then
          ir = -mfcc_rpt_repof(kx)
          ! ncopies counts the representative itself, so 1 means nothing was
          ! folded into it and there is no superposition rmsd to report.
          if (mfcc_rpt_ncopies(ir) .gt. 1) then
-            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a3," | atoms ",i0, &
+            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a4," | atoms ",i0, &
                   &" | charge ",i0," | solved once for ",i0," copies | worst rmsd ",es9.2," A")') &
                   ir,mfcc_rpt_nrep,xname(kx),mfccatom(k),mfcccharge(k), &
                   mfcc_rpt_ncopies(ir),mfcc_rpt_rmsdrep(ir)
          else
-            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a3," | atoms ",i0, &
+            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a4," | atoms ",i0, &
                   &" | charge ",i0," | only copy, nothing reused from it")') &
                   ir,mfcc_rpt_nrep,xname(kx),mfccatom(k),mfcccharge(k)
          endif
       else
-         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a3," | atoms ",i0, &
+         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a4," | atoms ",i0, &
                &" | charge ",i0," | matched no representative, solved on its own")') &
                kx,nmfccextra,xname(kx),mfccatom(k),mfcccharge(k)
       endif

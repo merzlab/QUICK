@@ -72,7 +72,7 @@ subroutine inidivcon(natomsaved)
   double precision,allocatable::coord(:,:)    ! cooridnates
   integer,allocatable::class(:),ttnumber(:)   ! class and residue number
   character*4,allocatable::atomname(:)        ! atom name
-  character*3,allocatable::residue(:)         ! residue name
+  character*4,allocatable::residue(:)         ! residue name (cols 18:21)
 
   character*80 :: pdbline                     ! raw PDB record buffer
   integer :: ipdbstat                         ! iostat for PDB record reads
@@ -151,10 +151,17 @@ subroutine inidivcon(natomsaved)
 ! 3x,I3 skips column 23 and takes only 24-26, so anything past residue 999 comes
 ! back silently truncated to its last three digits: T4-Lysozyme's last water,
 ! residue 9382, was read as 382. Every residue above 999 then collapses onto a
-! wrong, already-occupied residue index. 2x,I4 skips the blank and the chain id
-! and reads the whole field. Files with 999 residues or fewer parse identically
-! either way, since column 23 is blank for them.
-100        format(a6,1x,I4,1x,a4,1x,a3,2x,I4,4x,3f8.3)
+! wrong, already-occupied residue index. Reading the name as a4 takes columns
+! 18:21, so the following 1x skips the chain id in column 22 and I4 reads the
+! whole 23:26 field. Files with 999 residues or fewer parse identically either
+! way, since column 23 is blank for them.
+!
+! The name is read four characters wide to match mfcc_start, so that a CHARMM
+! file parses the same in both readers. Nothing here uses it -- the divide and
+! conquer partitioning keys on the residue number and the atom names -- but
+! leaving the two readers disagreeing is how the next reader of this file gets
+! caught out.
+100        format(a6,1x,I4,1x,a4,1x,a4,1x,I4,4x,3f8.3)
         enddo
         close(iPDBFile)
 
