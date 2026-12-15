@@ -49,12 +49,20 @@ module quick_mfcc_species_module
    ! neutral lysine, HID/HIE/HIP the histidine states, CYX disulfide-bonded
    ! cysteine, CYM deprotonated, ASH/GLH protonated acids, HYP hydroxyproline,
    ! ACE/NME/NHE the terminal caps.
-   integer, parameter :: NAA = 37
+   !
+   ! CHARMM writes the histidine states under different names: HSD and HSE are
+   ! the two neutral tautomers (proton on ND1 and on NE2, so HSD = HID and
+   ! HSE = HIE) and HSP is the protonated, +1 form (= HIP). They are ordinary
+   ! chain residues; omitting them put every histidine of a CHARMM-prepared
+   ! structure into the standalone-fragment list and broke the backbone scan
+   ! at each one.
+   integer, parameter :: NAA = 40
    character(len=3), parameter :: AA_NAMES(NAA) = [ character(len=3) :: &
       'ALA','ARG','ASN','ASP','CYS','GLN','GLU','GLY','HIS','ILE', &
       'LEU','LYS','MET','PHE','PRO','SER','THR','TRP','TYR','VAL', &
       'LYN','HID','HIE','HIP','CYX','CYM','ASH','GLH','HYP','ARN', &
-      'ACE','NME','NHE','TYM','SEC','PYL','MSE' ]
+      'ACE','NME','NHE','TYM','SEC','PYL','MSE', &
+      'HSD','HSE','HSP' ]
 
 contains
 
@@ -124,16 +132,39 @@ contains
       unknown = .false.
       chg = 0
 
+      ! Solvent and hydroxide are named independently of their atom count.
       select case (r)
       case ('WAT','HOH','SOL','T3P','TIP')
          chg = 0
-      case ('NA','LI','K','RB','CS','AG')
+         return
+      case ('OH')
+         chg = -1
+         return
+      end select
+
+      ! Everything below is a monatomic ion, so a residue carrying more than
+      ! one atom cannot be one however it is named. The guard matters because
+      ! these three-letter names are not unique across conventions: CLA is
+      ! chloride in CHARMM but chlorophyll a in the PDB chemical component
+      ! dictionary, and CA is calcium in the PDB but reads as an alpha carbon
+      ! elsewhere. Requiring nat == 1 makes the wrong reading impossible
+      ! rather than merely unlikely, and a multi-atom residue with one of
+      ! these names falls through to unknown, which the caller warns about.
+      if (nat .ne. 1) then
+         unknown = .true.
+         chg = 0
+         return
+      endif
+
+      select case (r)
+      ! SOD and CLA are the CHARMM names for sodium and chloride.
+      case ('NA','LI','K','RB','CS','AG','SOD')
          chg = 1
       case ('MG','CA','ZN','MN','NI','CO','SR','BA','CU')
          chg = 2
       case ('AL','CR')
          chg = 3
-      case ('CL','BR','F','I','OH')
+      case ('CL','BR','F','I','CLA')
          chg = -1
       case default
          unknown = .true.

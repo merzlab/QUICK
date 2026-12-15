@@ -1075,11 +1075,14 @@ subroutine mfcc(natomsaved)
         ! AMBER writes the protonation state into the residue name, so the
         ! charged and neutral forms have different names and both have to be
         ! listed. LYN is neutral lysine, HID and HIE the two neutral histidine
-        ! tautomers, HIP the protonated one. The hydrogen count still decides,
-        ! so a name that disagrees with the geometry loses to the geometry.
+        ! tautomers, HIP the protonated one. CHARMM spells the same three
+        ! HSD, HSE and HSP, so those are listed too. The hydrogen count still
+        ! decides, so a name that disagrees with the geometry loses to the
+        ! geometry -- the names here only decide which residues get examined.
         if ((rnm.eq.'LYS'.or.rnm.eq.'LYN') .and. nh.ge.3) atomchg(irep) = 1
         if ((rnm.eq.'ARG'.or.rnm.eq.'ARN') .and. nh.ge.5) atomchg(irep) = 1
-        if ((rnm.eq.'HIS'.or.rnm.eq.'HIP'.or.rnm.eq.'HID'.or.rnm.eq.'HIE') &
+        if ((rnm.eq.'HIS'.or.rnm.eq.'HIP'.or.rnm.eq.'HID'.or.rnm.eq.'HIE' &
+             .or.rnm.eq.'HSD'.or.rnm.eq.'HSE'.or.rnm.eq.'HSP') &
              .and. nh.ge.2) atomchg(irep) = 1
       endif
 
