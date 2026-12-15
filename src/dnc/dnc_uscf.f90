@@ -846,7 +846,6 @@ endif
 
       call fermiUSCF(efermi,jscf,fermi_ok_b)
 
-   if (master) then
       ! Both spin channels must satisfy the normalization constraint. A failure
       ! past the initial cycles means the density is not converging onto the right
       ! electron count; stop rather than iterate on it. ALLOW_BAD_SCF overrides.
@@ -860,6 +859,7 @@ endif
          if (allocated(dInA))         deallocate(dInA)
          return
       endif
+   if (master) then
 
            ! Now check for convergence. pchange is the max change
            ! and prms is the rms
@@ -1281,7 +1281,7 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
             Kstart2=0
             do jtt2=1,dcsubn(itt)
                Jblockatom=dcsub(itt,jtt2)
-               if(dclogic(itt,jtt,jtt2).eq.0)then
+               if(dclogic(jtt,jtt2,ifrag).eq.0)then
                   do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                      i = Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1
                      j = Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1
@@ -1473,7 +1473,7 @@ subroutine fermiUSCF(efermi,jscf,fermi_ok)
             Kstart2=0
             do jtt2=1,dcsubn(itt)
                Jblockatom=dcsub(itt,jtt2)
-               if(dclogic(itt,jtt,jtt2).eq.0)then
+               if(dclogic(jtt,jtt2,ifrag).eq.0)then
                   do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                      quick_qm_struct%denseb(itemp,jtemp)= quick_qm_struct%denseb(itemp,jtemp)+ &
                            invdcoverlap(Iblockatom,Jblockatom)* &

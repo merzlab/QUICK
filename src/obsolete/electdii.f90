@@ -96,11 +96,11 @@ subroutine electdiis(jscf,PRMS)
         write(ioutfile,'(90("-"))')
      endif
   endif
-  
-  ! Setup MPI integral configuration
-  if (bMPI)   call MPI_setup_hfoperator 
 
-  ! First, let's get 1e opertor which only need 1-time calculation 
+  ! Setup MPI integral configuration
+  if (bMPI)   call MPI_setup_hfoperator
+
+  ! First, let's get 1e opertor which only need 1-time calculation
   ! and store them in oneElecO and fetch it every scf time.
   call get1e(oneElecO)
   !-----------------------------------------------------------------
@@ -182,7 +182,7 @@ subroutine electdiis(jscf,PRMS)
            ! recover density
            call CopyDMat(quick_qm_struct%denseSave,quick_qm_struct%dense,nbasis)
         endif
-        !-----------------------------------------------                
+        !-----------------------------------------------
         ! End of Delta Matrix
         !-----------------------------------------------
 
@@ -248,9 +248,9 @@ subroutine electdiis(jscf,PRMS)
            enddo
            call CopyDMat(quick_qm_struct%o,alloperator(quick_method%maxdiisscf,1:nbasis,1:nbasis),nbasis)
         endif
-        
+
         !-----------------------------------------------
-        ! 5)  Form matrix B, which is:    
+        ! 5)  Form matrix B, which is:
         !       _                                                 _
         !       |                                                   |
         !       |  B(1,1)      B(1,2)     . . .     B(1,J)      -1  |
@@ -402,7 +402,7 @@ subroutine electdiis(jscf,PRMS)
 
         ! Now diagonalize the operator matrix.
         call cpu_time(timer_begin%TDiag)
-        call DIAG(nbasis,quick_qm_struct%o,nbasis,quick_method%DMCutoff,V2,quick_qm_struct%E,& 
+        call DIAG(nbasis,quick_qm_struct%o,nbasis,quick_method%DMCutoff,V2,quick_qm_struct%E,&
             quick_qm_struct%idegen,quick_qm_struct%vec,IERROR)
         call cpu_time(timer_end%TDiag)
 
@@ -462,7 +462,7 @@ subroutine electdiis(jscf,PRMS)
 
      if (master) then
         write (ioutfile,'(F10.3,4x)',advance="no") timer_end%TSCF-timer_begin%TSCF
-        write (ioutfile,'(I2,4x,F8.2,2x,F8.2,2x)',advance="no") Itempxiao,timer_end%TDII-timer_begin%TDII, & 
+        write (ioutfile,'(I2,4x,F8.2,2x,F8.2,2x)',advance="no") Itempxiao,timer_end%TDII-timer_begin%TDII, &
              timer_end%TOp-timer_begin%TOp
         write (ioutfile,'(F8.2,4x)',advance="no") timer_end%TDiag-timer_begin%TDiag
         write (ioutfile,'(E10.4,2x)',advance="no") errormax
@@ -515,7 +515,7 @@ subroutine electdiis(jscf,PRMS)
         endif
         diisdone = idiis.eq.30*quick_method%maxdiisscf.or.diisdone
      endif
-        
+
      if (bMPI) then
         call MPI_BCAST(diisdone,1,mpi_logical,0,quick_comm,quick_mpi_error)
 !        call MPI_BCAST(O,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
@@ -524,8 +524,8 @@ subroutine electdiis(jscf,PRMS)
 !        call MPI_BCAST(E,nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%integralCutoff,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
         call MPI_BCAST(quick_method%primLimit,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
-        
-        call MPI_BARRIER(quick_comm,quick_mpi_error)   
+
+        call MPI_BARRIER(quick_comm,quick_mpi_error)
      endif
   enddo
   return
@@ -558,7 +558,7 @@ end subroutine electdiis
       double precision efermi(10),oneElecO(nbasis,nbasis)
 
 
-      !=========================================================== 
+      !===========================================================
       ! The purpose of this subroutine is to utilize Pulay's accelerated
       ! scf convergence as detailed in J. Comp. Chem, Vol 3, #4, pg 566-60, 1982.
       ! At the beginning of this process, their is an approximate density
@@ -605,9 +605,9 @@ end subroutine electdiis
       jscf=0
       if (bMPI) TdcDiagMPI=0.0d0
   ! Setup MPI integral configuration
-  if (bMPI)   call MPI_setup_hfoperator 
-  
-  ! First, let's get 1e opertor which only need 1-time calculation 
+  if (bMPI)   call MPI_setup_hfoperator
+
+  ! First, let's get 1e opertor which only need 1-time calculation
   ! and store them in oneElecO and fetch it every scf time.
   call get1e(oneElecO)
 
@@ -646,7 +646,7 @@ end subroutine electdiis
             if(jscf.ge.quick_method%ncyc)then
 
                call cpu_time(timer_begin%TDII)
-               !--------------------------------------------        
+               !--------------------------------------------
                ! Before doing everything, we may save Density Matrix and Operator matrix first.
                ! Note try not to modify Osave and DENSAVE unless you know what you are doing
                !--------------------------------------------
@@ -660,14 +660,14 @@ end subroutine electdiis
                enddo
 
                !--------------------------------------------
-               ! obtain opertor now 
+               ! obtain opertor now
                !--------------------------------------------
                if (quick_method%HF) call hfoperatordeltadc
                if (quick_method%DFT) call dftoperatordelta
 
 
                !--------------------------------------------
-               ! recover density matrix         
+               ! recover density matrix
                !--------------------------------------------
                call CopyDMat(quick_qm_struct%denseSave,quick_qm_struct%dense,nbasis)
                call cpu_time(timer_end%TDII)
@@ -695,8 +695,8 @@ end subroutine electdiis
             nbasissave=nbasis
          endif
          !------ END MPI/MASTER ----------------------
-         
-         !------ MPI/ALL NODES -----------------------      
+
+         !------ MPI/ALL NODES -----------------------
          ! Broadcast the new density and operator
          if (bMPI) then
             call MPI_BCAST(nbasis,1,mpi_integer,0,quick_comm,quick_mpi_error)
@@ -704,7 +704,7 @@ end subroutine electdiis
             call MPI_BCAST(np,1,mpi_integer,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(Odcsub,np*NNmax*NNmax,mpi_double_precision,0,quick_comm,quick_mpi_error)
             call MPI_BCAST(Xdcsub,np*NNmax*NNmax,mpi_double_precision,0,quick_comm,quick_mpi_error)
-            call MPI_BARRIER(quick_comm,quick_mpi_error)   
+            call MPI_BARRIER(quick_comm,quick_mpi_error)
          endif
          !------ END MPI/ALL NODES -------------------
 
@@ -713,9 +713,9 @@ end subroutine electdiis
          ! which is to do DIV part
          !============================================
 
-         !------ MPI/ALL NODES -----------------------  
+         !------ MPI/ALL NODES -----------------------
 
-         Ttmp=0.0d0 
+         Ttmp=0.0d0
 
          do Ittt=1,mpi_dc_fragn(quick_comm_rank)
 
@@ -782,7 +782,7 @@ end subroutine electdiis
 
             !---------------------------------------------
             ! Calculate C = XC' and form a new density matrix.
-            ! The C' is from the above diagonalization. 
+            ! The C' is from the above diagonalization.
             !---------------------------------------------
             do I=1,nbasisdc(itt)
                do J=1,nbasisdc(itt)
@@ -825,7 +825,7 @@ end subroutine electdiis
                   call MPI_SEND(codcsubtran(1:NNmax,1:NNmax,itt),NNmax*NNmax, &
                         mpi_double_precision,0,itt,quick_comm,IERROR)
                   call MPI_SEND(evaldcsub(itt,1:NNmax),NNmax,mpi_double_precision, &
-                        0,itt,quick_comm,IERROR)                    
+                        0,itt,quick_comm,IERROR)
                enddo
 
             else
@@ -842,16 +842,16 @@ end subroutine electdiis
                   enddo
                enddo
             endif
-            call MPI_BARRIER(quick_comm,quick_mpi_error)           
+            call MPI_BARRIER(quick_comm,quick_mpi_error)
          endif
          !--------------------------------------------
          ! End of diag for subs
          !--------------------------------------------
          !------ END MPI/ALL NODES -------------------
 
-         !------ MPI/MASTER --------------------------      
+         !------ MPI/MASTER --------------------------
          if (master) then
-            diisdone=.false.            
+            diisdone=.false.
 
             ! Recover basis set number
             nbasis=nbasissave
@@ -862,7 +862,7 @@ end subroutine electdiis
             call CopyDMat(quick_qm_struct%dense,quick_scratch%hold,nbasis)
 
             !--------------------------------------------
-            ! Next step is to calculate fermi energy and renormalize 
+            ! Next step is to calculate fermi energy and renormalize
             ! the density matrix
             !--------------------------------------------
             call fermiSCF(efermi,jscf)
@@ -909,7 +909,7 @@ end subroutine electdiis
 !                   else
 !                       fermitemp = 2.0d0/(1.0d0 + exp(arg))
 !                       att=att+fermitemp
-!                   endif                 
+!                   endif
  !               Enddo
 !               natt=int(att)
 !               if(mod(natt,2).eq.1)then
@@ -926,7 +926,7 @@ end subroutine electdiis
             Enddo
         endif
 
-         !---------- MPI/MASTER ----------------------          
+         !---------- MPI/MASTER ----------------------
          if (master) then
             ! Write infos for this cycle
             write (ioutfile,'("SCF TIME = ",F12.2)') timer_end%TSCF-timer_begin%TSCF
@@ -964,7 +964,7 @@ end subroutine electdiis
                   (quick_qm_struct%E((quick_molspec%nelec/2)+1) - quick_qm_struct%E(quick_molspec%nelec/2))*27.2116d0
             endif
 
-            ! check convengency 
+            ! check convengency
             if (PRMS < quick_method%pmaxrms .and. pchange < quick_method%pmaxrms*100.d0)then
                write (ioutfile,'("REACH CONVERGENCE AFTER ",i4," CYCLES")') jscf
                diisdone=.true.
@@ -999,7 +999,7 @@ end subroutine electdiis
 ! fermiSCF(fermidone
 !-------------------------------------------------------
 ! Use iteriation method to calculate fermi energy
-!   
+!
 !
     subroutine fermiSCF(efermi,jscf)
     use allmod
@@ -1015,8 +1015,8 @@ end subroutine electdiis
     etoler = 1.0d-8
     maxit = 100
     elecs=quick_molspec%nelec
-      
-      
+
+
     ! Determine the observed range of eigenvalues for all subsystems.
     emin = 10000000.0d0
     emax =-10000000.0d0
@@ -1028,25 +1028,25 @@ end subroutine electdiis
             emin = min(emin,evaldcsub(itt,imin))
             emax = max(emax,evaldcsub(itt,imax))
 20      enddo
-    endif       
+    endif
 
     ! Use a bisection technique to determine the fermi energy.
     !        emax =emax+2.0d0
     elecs = nelec
     niter = 0
     fermidone = .false.
-    
+
     ! Use iteriation method to calculate fermi energy
     do while ((niter .le. maxit).and.(.not.fermidone))
 
 
         efermi(1) = (emax + emin)/2.0d0
-        
+
         ! Set fermi occupation numbers and use the sum of weighted squared
         ! eigenvector coefficients evecsq to get the number of electrons.
         niter = niter + 1
         etotal = 0.0d0
-                
+
         do ii=1,nbasis
             do jj=1,nbasis
                 quick_qm_struct%dense(ii,jj)=0.0d0
@@ -1094,7 +1094,7 @@ end subroutine electdiis
                 endif
             enddo
         enddo
-        
+
         ! And Puv are symmatry
         do itt=1,np
             do I=1,nbasisdc(itt)
@@ -1117,16 +1117,16 @@ end subroutine electdiis
                 do itemp=ifirst(Iblockatom),ilast(Iblockatom)
                     Kstart2=0
                     do jtt2=1,dcsubn(itt)
-                        Jblockatom=dcsub(itt,jtt2) 
-                        if(dclogic(itt,Iblockatom,Jblockatom).eq.0)then
-                            do jtemp=ifirst(Jblockatom),ilast(Jblockatom)            
+                        Jblockatom=dcsub(itt,jtt2)
+                        if(dclogic(Iblockatom,Jblockatom,itt).eq.0)then
+                            do jtemp=ifirst(Jblockatom),ilast(Jblockatom)
                                 quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
                                       invdcoverlap(Iblockatom,Jblockatom)* &
                                       Pdcsub(itt,Kstart1+itemp-ifirst(Iblockatom)+1, &
                                       Kstart2+jtemp-ifirst(Jblockatom)+1)
                             enddo
                         endif
-                        Kstart2=Kstart2+ilast(Jblockatom)-ifirst(Jblockatom)+1 
+                        Kstart2=Kstart2+ilast(Jblockatom)-ifirst(Jblockatom)+1
                     enddo
                 enddo
                 Kstart1=Kstart1+ilast(Iblockatom)-ifirst(Iblockatom)+1
@@ -1159,21 +1159,21 @@ end subroutine electdiis
         else
             emax = efermi(1)
         endif
-        
-        
+
+
         if(diff < etoler) fermidone=.true.
     enddo
-    
+
     ! If can't converge, it will lead to fatal error at late step, but quite common
     ! for first or second iteration
     if (.not.fermidone) then
             write(ioutfile,*) "Exceed the maximum interations"
             write(ioutfile,*) "IF IT APPEARS AT LATE STEP MAY LEAD TO WRONG RESULT!"
     endif
-    
-    ! At this point we get the fermi energy (Ei) and store for next cycle. 
+
+    ! At this point we get the fermi energy (Ei) and store for next cycle.
     write (ioutfile,'("E(Fermi)    = ",f12.7,"  AFTER ",i3, " N.C. Cycles")') efermi(1),niter
-    
+
     call flush(ioutfile)
-    
+
     end subroutine fermiSCF

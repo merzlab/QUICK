@@ -266,8 +266,10 @@
      use quick_files_module, only: iOutFile
      use quick_divcon_module, only: DCCore, DCBuffer1, DCBuffer2, DCSub, DCCoren, DCBuffer1n, &
                                      DCBuffer2n, DCSubn, nBasisDC, nElecDCSub, DCOverlap, &
-                                     DCConnect, kShellS, kShellF, DCLogic, invDCOverlap, np, &
+                                     DCConnect, kShellS, kShellF, invDCOverlap, np, &
                                      NNMax, npsaved, mpi_dc_fragn, mpi_dc_frag, mpi_dc_nbasis
+     ! DCLogic deliberately not imported: it is per-rank now and this routine
+     ! runs before it is even allocated. See the note at its old broadcast.
      use quick_mpi_module, only: master, quick_mpi_error, quick_comm_size, quick_comm, &
                                   mpi_bcast_int_chunked, mpi_bcast_dp_chunked
      use mpi
@@ -304,14 +306,19 @@
     call MPI_BCAST(dcsub,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(dcsubn,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
 
-    ! dclogic is allocated (np,ndcmax,ndcmax) in inidivcon.f90 -- AFTER fragment
-    ! elimination has already reduced np below npsaved, so its first dimension
-    ! is np, not npsaved (unlike every other array broadcast above, which is
-    ! sized by npsaved because it's allocated before elimination). Using
-    ! npsaved here would broadcast past the end of the allocated array.
-    call mpi_bcast_int_chunked(dclogic(1,1,1), &
-          int(np,kind=8)*int(maxval(dcsubn(1:np)),kind=8)*int(maxval(dcsubn(1:np)),kind=8), &
-          0, quick_comm, quick_mpi_error)
+    ! dclogic is NOT broadcast. It is now (ndcmax,ndcmax,nfrags) -- a per-rank
+    ! array holding only this rank's own fragments -- and inidivcon.f90 both
+    ! allocates and fills it immediately after this routine returns, from
+    ! dcsub/dcsubn/dcbuffer1/dcbuffer1n, every one of which has just been
+    ! broadcast above. So there is nothing left to distribute, and a broadcast
+    ! would in any case be summing or overwriting one rank's fragments with
+    ! another's.
+    !
+    ! Leaving the call in was the error: it ran HERE, before the allocate in
+    ! inidivcon.f90, so it handed an unallocated allocatable's first element to
+    ! the chunked broadcast. Under the old global (np,ndcmax,ndcmax) shape the
+    ! array was allocated up in the master build section, before this point,
+    ! which is why the ordering never mattered before.
 
     call MPI_BCAST(nbasisdc,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(nelecdcsub,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
