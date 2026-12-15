@@ -741,7 +741,6 @@ endif
 
    call fermiSCF(efermi,jscf,fermi_ok)
 
-   if (master) then
       ! A failed Fermi search past the initial cycles means the density matrix is
       ! not converging onto the right electron count. Stop rather than iterate on
       ! a meaningless density; ALLOW_BAD_SCF overrides, as it does elsewhere.
@@ -751,6 +750,7 @@ endif
          if (allocated(alloperator)) deallocate(alloperator)
          return
       endif
+   if (master) then
 
       ! Now check for convergence. pchange is the max change
       ! and prms is the rms
@@ -1067,11 +1067,6 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    if (bMPI) then
       myrank =quick_comm_rank
       call MPI_BCAST(quick_qm_struct%s,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
-!     already on each process
-!      call MPI_BCAST(eValDCSub,np*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
-!      call MPI_BCAST(coDCSub,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
-!      call MPI_BCAST(coDCSubtran,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
-      call MPI_BARRIER(quick_comm,quick_mpi_error)
    endif
 #endif
 

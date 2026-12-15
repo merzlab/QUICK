@@ -1099,16 +1099,6 @@ subroutine inidivcon(natomsaved)
          write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
          call quick_exit(iOutFile,1)
       endif
-      if (quick_method%unrst) then
-         call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
-         write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
-         write(iOutfile,'("          if(master) and indexes ODCSub, XDCSub, coDCSub and eValDCSub with")')
-         write(iOutfile,'("          the global subsystem number over do itt = 1, np, but this rank")')
-         write(iOutfile,'("          only holds ",i6," of ",i6,".")') nfrags, np
-         write(iOutfile,'("          Run UHF/UKS divide and conquer on a single MPI rank until")')
-         write(iOutfile,'("          dnc_uscf.f90 gets the same treatment as dnc_scf.f90.")')
-         call quick_exit(iOutFile,1)
-      endif
    endif
 #endif
 
