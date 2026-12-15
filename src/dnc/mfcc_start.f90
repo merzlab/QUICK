@@ -67,7 +67,7 @@ subroutine mfcc(natomsaved)
    character(len=4) :: ovrname
    integer :: maxres, ires2, npep, nxtra, pep_first, pep_last
    integer, allocatable :: natres(:)
-   integer :: nsolv, nion, nlig, nunk, kx, nat_x
+   integer :: nsolv, nion, nlig, nlip, nunk, kx, nat_x
    logical :: chgunknown
    logical :: cterm_oxt                        ! C terminus carries OXT
    real(8)::xx,yy,zz,ym,zm
@@ -328,6 +328,7 @@ subroutine mfcc(natomsaved)
   nsolv = 0
   nion = 0
   nlig = 0
+  nlip = 0
   do kx = 1, nxtra
     nat_x = xlast(kx)-xfirst(kx)+1
     select case (mfcc_species_kind(xname(kx), nat_x))
@@ -335,6 +336,8 @@ subroutine mfcc(natomsaved)
       nsolv = nsolv + 1
     case (2)
       nion = nion + 1
+    case (4)
+      nlip = nlip + 1
     case default
       nlig = nlig + 1
     end select
@@ -345,6 +348,7 @@ subroutine mfcc(natomsaved)
         npep, pep_first, pep_last
   write(ioutfile,'("   solvent molecules  :",i7)') nsolv
   write(ioutfile,'("   monatomic ions     :",i7)') nion
+  write(ioutfile,'("   lipids and sterols :",i7)') nlip
   write(ioutfile,'("   other molecules    :",i7)') nlig
 
  write(ioutfile,*) 'Number of MFCC fragments', ' is ', npmfcc

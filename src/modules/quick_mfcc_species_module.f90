@@ -84,6 +84,34 @@ module quick_mfcc_species_module
    character(len=4), parameter :: SOLV_NAMES(NSOLV) = [ character(len=4) :: &
       'WAT','HOH','SOL','T3P','TIP','TIP3','TIP4','TIP5','SPC','SPCE' ]
 
+   ! Membrane lipids and sterols. These are polyatomic, so they cannot be
+   ! carried by the monatomic ion table, and until they are named here every
+   ! one of them is an unrecognised residue that the caller warns about and
+   ! treats as neutral. For the phosphocholines, the phosphoethanolamines and
+   ! sphingomyelin that guess is right -- the phosphate -1 and the quaternary
+   ! amine +1 cancel -- but for phosphatidylserine it is not, and a membrane
+   ! built from POPC and POPS is exactly where the error shows up.
+   !
+   ! The charges here are formal charges at neutral pH. They are stated from
+   ! the chemistry of the head group, not measured from the structure, so a
+   ! file that protonates a head group differently needs MFCCCHG to say so.
+   integer, parameter :: NLIP0 = 12
+   character(len=4), parameter :: LIPID_NEUTRAL(NLIP0) = [ character(len=4) :: &
+      'POPC','PAPC','SDPC','PSPC','DOPC','DPPC','DMPC', &   ! phosphocholines
+      'POPE','DOPE', &                                      ! phosphoethanolamines
+      'SSM','PSM', &                                        ! sphingomyelins
+      'CHL1' ]                                              ! cholesterol (CHARMM)
+
+   ! Anionic head groups: the phosphate -1 is not cancelled. Phosphatidylserine
+   ! carries a carboxylate -1 and an ammonium +1 as well, which cancel, leaving
+   ! the phosphate; phosphatidylglycerol and phosphatidylinositol have neutral
+   ! head groups over the phosphate.
+   integer, parameter :: NLIPM = 6
+   character(len=4), parameter :: LIPID_ANIONIC(NLIPM) = [ character(len=4) :: &
+      'POPS','DOPS', &                                      ! phosphatidylserines
+      'POPG','DOPG', &                                      ! phosphatidylglycerols
+      'POPI','SAPI' ]                                       ! phosphatidylinositols
+
 contains
 
    !--------------------------------------------------------------------!
@@ -109,7 +137,7 @@ contains
 
    !--------------------------------------------------------------------!
    ! Kind of non-peptide residue, for reporting only.                   !
-   !   1 solvent   2 monatomic   3 polyatomic (ligand)                  !
+   !   1 solvent   2 monatomic   3 polyatomic (ligand)   4 lipid/sterol   !
    !--------------------------------------------------------------------!
    integer function mfcc_species_kind(resnm, nat) result(kind)
       implicit none
@@ -125,6 +153,18 @@ contains
       do i = 1, NSOLV
          if (r .eq. SOLV_NAMES(i)) then
             kind = 1
+            return
+         endif
+      enddo
+      do i = 1, NLIP0
+         if (r .eq. LIPID_NEUTRAL(i)) then
+            kind = 4
+            return
+         endif
+      enddo
+      do i = 1, NLIPM
+         if (r .eq. LIPID_ANIONIC(i)) then
+            kind = 4
             return
          endif
       enddo
@@ -154,11 +194,23 @@ contains
       unknown = .false.
       chg = 0
 
-      ! Solvent and hydroxide are named independently of their atom count, so
-      ! they are settled before the monatomic guard below.
+      ! Solvent, hydroxide and the lipids are named independently of their
+      ! atom count, so they are settled before the monatomic guard below.
       do i = 1, NSOLV
          if (r .eq. SOLV_NAMES(i)) then
             chg = 0
+            return
+         endif
+      enddo
+      do i = 1, NLIP0
+         if (r .eq. LIPID_NEUTRAL(i)) then
+            chg = 0
+            return
+         endif
+      enddo
+      do i = 1, NLIPM
+         if (r .eq. LIPID_ANIONIC(i)) then
+            chg = -1
             return
          endif
       enddo
