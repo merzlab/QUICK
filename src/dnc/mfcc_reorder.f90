@@ -48,6 +48,7 @@ subroutine mfcc_check_atom_order(ierr)
    double precision :: d, dbest
    character(len=120) :: fname_pdb, fname_xyz
    logical :: identity
+   character(len=2), external :: mfcc_element
 
    ! H to heavy covalent cutoff, Angstrom. Generous: the longest X-H here is
    ! about 1.09 (C-H), and the shortest non-bond contact is well above 1.5.
@@ -78,7 +79,20 @@ subroutine mfcc_check_atom_order(ierr)
          nat = nat + 1
          if (npass .eq. 2) then
             line(nat) = pdbline
-            elem(nat) = adjustl(pdbline(13:14))
+            ! The element cannot be taken from columns 13:14 alone. The pdb
+            ! atom name occupies columns 13:16, and a name that fills all four
+            ! legally starts in column 13 rather than 14. Every four character
+            ! name in a protein is a hydrogen -- the methyl and amide hydrogens
+            ! HG11, HG21, HE21, HD21, HH11 and the rest -- so reading the first
+            ! two characters turned them into helium, mercury and hafnium.
+            ! They then failed the elem.eq.'H ' test below, so the reorder
+            ! treated them as heavy atoms: they were never attached to the
+            ! carbon or nitrogen they are bonded to, and the fragmentation
+            ! could cut between a carbon and its own hydrogens, which is what
+            ! produced sub-molecules with an odd electron count. mfcc_element
+            ! already handles the four character and leading digit forms, so
+            ! use it rather than repeat a narrower rule here.
+            elem(nat) = mfcc_element(pdbline(13:16))
             read(pdbline(31:54),'(3f8.3)') crd(1,nat),crd(2,nat),crd(3,nat)
          endif
       enddo
