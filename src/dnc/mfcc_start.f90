@@ -128,7 +128,7 @@ subroutine mfcc(natomsaved)
      residue(i) = adjustl(residue(i))
      atomelem(i) = adjustl(pdbline(77:78))
      call mfcc_upcase(atomelem(i))
-     if (len_trim(atomelem(i)) .eq. 0) atomelem(i) = atomelem(i)
+     if (len_trim(atomelem(i)) .eq. 0) atomelem(i) = mfcc_element(atomname(i))
 ! Residue sequence number is columns 23-26 of a pdb ATOM record. Reading it as
 ! 3x,I3 skips column 23 and takes only 24-26, so anything past residue 999 comes
 ! back silently truncated to its last three digits: T4-Lysozyme's last water,
