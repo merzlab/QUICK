@@ -80,7 +80,7 @@ set(DFTD3_SOURCES
 set(DNC_SOURCES
         dnc_scf.f90 dnc_scf_operator.f90
         dnc_uscf.f90 dnc_uscf_operator.f90
-        inidivcon.f90 mfcc_init_guess.f90 mfcc_fragment_scf.f90 mfcc_reorder.f90
+        inidivcon.f90 mfcc_init_guess.f90 mfcc_local_guess.f90 mfcc_fragment_scf.f90 mfcc_reorder.f90
         mfcc_start.f90 calmp2divcon.f90 dnc_shell.f90)
 
 if(mirp_ENABLED)
@@ -147,7 +147,7 @@ target_compile_options(libquick PRIVATE
 if(HDF5)
 	target_compile_definitions(libquick PRIVATE
 		"$<$<COMPILE_LANGUAGE:Fortran>:${HDF5_Fortran_DEFINITIONS}>" "RESTART_HDF5")
-	target_include_directories(libquick PRIVATE 
+	target_include_directories(libquick PRIVATE
 		"$<$<COMPILE_LANGUAGE:Fortran>:${HDF5_Fortran_INCLUDE_DIRS}>")
 	config_module_dirs(libquick quick/serial libxc/serial ${HDF5_Fortran_INCLUDE_DIRS})
 	target_link_libraries(libquick PRIVATE xc octree ${QUICK_LAPACK} ${QUICK_BLAS}
@@ -323,7 +323,7 @@ endif()
 
 add_executable(quick ${MAIN_SOURCES})
 set_target_properties(quick PROPERTIES LINKER_LANGUAGE Fortran)
-target_compile_options(quick PRIVATE 
+target_compile_options(quick PRIVATE
 	"$<$<COMPILE_LANGUAGE:Fortran>:${OPT_FFLAGS}>")
 if(HDF5)
 	target_compile_definitions(quick PRIVATE

@@ -4,7 +4,7 @@
 !                                                                     !
 ! Previous contributors: Yipu Miao, Xio He, Alessandro Genoni,        !
 !                         Ken Ayers & Ed Brothers                     !
-!                                                                     ! 
+!                                                                     !
 ! Copyright (C) 2021-2022 Merz lab                                    !
 ! Copyright (C) 2021-2022 Götz lab                                    !
 !                                                                     !
@@ -14,7 +14,7 @@
 !_____________________________________________________________________!
 
 !---------------------------------------------------------------------!
-! This module contains all one electron integral (oei) & oei gradient ! 
+! This module contains all one electron integral (oei) & oei gradient !
 ! code.                                                               !
 !---------------------------------------------------------------------!
 
@@ -52,9 +52,10 @@ contains
       double precision :: sum2mat
 
      RECORD_TIME(timer_begin%tE)
-  
+
      if(.not. deltaO) quick_qm_struct%E1e=0.0d0
      quick_qm_struct%E1e=quick_qm_struct%E1e+sum2mat(quick_qm_struct%dense,quick_qm_struct%oneElecO,nbasis)
+
 
      if (quick_method%unrst) then
        quick_qm_struct%E1e = quick_qm_struct%E1e+sum2mat(quick_qm_struct%denseb,quick_qm_struct%oneElecO,nbasis)
@@ -64,7 +65,7 @@ contains
 
      RECORD_TIME(timer_end%tE)
      timer_cumer%TE=timer_cumer%TE+timer_end%TE-timer_begin%TE
-  
+
   end subroutine get1eEnergy
 
 subroutine get1e(deltaO)
@@ -87,7 +88,7 @@ subroutine get1e(deltaO)
    use quick_mpi_module, only: bMPI, quick_comm_rank, MIN_1E_MPI_BASIS
    use mpi
 #endif
-   
+
    implicit none
 
    integer :: Ibas, IIsh, JJsh, i
@@ -172,7 +173,7 @@ subroutine get1e(deltaO)
 
 #ifdef CEW
          if ( quick_cew%use_cew ) then
-            
+
             RECORD_TIME(timer_begin%Tcew)
 
             call quick_cew_prescf()
@@ -183,7 +184,7 @@ subroutine get1e(deltaO)
 
          end if
 #endif
-         
+
          call copySym(quick_qm_struct%o,nbasis)
 
          quick_qm_struct%oneElecO(:,:) = quick_qm_struct%o(:,:)
@@ -234,6 +235,7 @@ subroutine get1e(deltaO)
        timer_cumer%TSCF = timer_cumer%TSCF+timer_end%T1e-timer_begin%T1e
 
      endif
+
 #ifdef MPIV
    else
     RECORD_TIME(timer_begin%t1e)
@@ -358,12 +360,12 @@ subroutine kineticO(IBAS)
    use quick_molspec_module, only: xyz
 
    implicit none
-   
+
    double precision :: ai, aj, F, OJI, xyzxi, xyzxj, xyzyi, xyzyj, xyzzi, xyzzj
    double precision :: Px, Py, Pz
    integer :: Icon, ix, iy, iz, Jbas, Jcon, jx, jy, jz
 
-   integer Ibas 
+   integer Ibas
    integer g_count
    double precision g_table(200)
    double precision :: valopf
@@ -386,7 +388,7 @@ subroutine kineticO(IBAS)
 
       g_count = ix+iy+iz+jx+jy+jz+2
 
-      OJI = 0.d0 
+      OJI = 0.d0
       do Icon=1,ncontract(ibas)
          ai = aexp(Icon,Ibas)
 
@@ -396,7 +398,7 @@ subroutine kineticO(IBAS)
 
            valopf = opf(ai, aj, dcoeff(Jcon,Jbas), dcoeff(Icon,Ibas), xyzxi, xyzyi, xyzzi, xyzxj, xyzyj, xyzzj)
 
-           if(abs(valopf) .gt. quick_method%coreIntegralCutoff) then 
+           if(abs(valopf) .gt. quick_method%coreIntegralCutoff) then
 
              ! The first part is the kinetic energy.
              call gpt(aj,ai,xyzxj,xyzyj,xyzzj,xyzxi,xyzyi,xyzzi,Px,Py,Pz,g_count,g_table)

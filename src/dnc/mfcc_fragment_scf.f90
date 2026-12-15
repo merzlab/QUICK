@@ -897,7 +897,6 @@ subroutine mfcc_run_submol(nat,cord,sym,icharge,iatstart,iatfinal,ibasstart,ibas
       ierr = 44
       return
    endif
-
 end subroutine mfcc_run_submol
 
 

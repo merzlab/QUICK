@@ -18,21 +18,31 @@
   !                                                                     !
   !---------------------------------------------------------------------!
 
-SUBROUTINE CPU_DIAG(A, N, M, EVAL, EVEC, IERROR)
+! LDA is the leading dimension of A and EVEC, N the order of the problem
+! actually solved. LDA >= N lets a caller hand over the leading N x N block of
+! a larger array -- a single fragment's block of ODCSub(NNMax,NNMax,np), say --
+! without first packing it into an N x N staging buffer. dsyevd takes LDA
+! natively, so the only change here is that the copy into EVEC is of the
+! leading block rather than the whole array.
+SUBROUTINE CPU_DIAG(A, LDA, N, EVAL, EVEC, IERROR)
   implicit none
 
-  integer, intent(in) :: N, M
+  integer, intent(in) :: LDA, N
   integer, intent(out) :: IERROR
-  double precision, intent(in) :: A(N,M)
-  double precision, intent(out) :: EVEC(N,M), EVAL(M)
+  double precision, intent(in) :: A(LDA,*)
+  double precision, intent(out) :: EVEC(LDA,*)
+  double precision, intent(out) :: EVAL(N)
 
-  integer :: LWMAX, LDA, LWORK, LIWORK  
+  integer :: LWMAX, LWORK, LIWORK
   integer, allocatable, dimension(:) :: IWORK
   double precision, allocatable, dimension(:):: WORK
 
-  LDA = N
   LWMAX = 1+2*N+6*N**2
-  EVEC = A
+  ! dsyevd overwrites its matrix with the eigenvectors, so the input has to be
+  ! copied regardless of LDA. Only the leading N x N block is touched; any
+  ! padding rows and columns of EVEC are left alone, which is what a caller
+  ! passing a sub-block of a bigger array expects.
+  EVEC(1:N,1:N) = A(1:N,1:N)
 
   ! IERROR is an intent(out) error flag and MAT_DIAG now treats a non-zero
   ! value as fatal, so it must be defined on every path out of here -- the
