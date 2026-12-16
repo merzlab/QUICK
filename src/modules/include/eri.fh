@@ -330,7 +330,9 @@ subroutine get_cshell_eridc_pairs(pfirst, pstride)
    use quick_divcon_module, only: dcconnect
    use quick_shellpair_module, only: quick_spl, spl_active, spl_pij, spl_pkl
    use quick_cfmm_module, only: cfmm_filter, cfmm_home, cfmm_nquart, near_ptr, near_list, &
-                                cfmm_hp_ptr, cfmm_hp_list
+                                cfmm_hp_ptr, cfmm_hp_list, cfmm_groups, cfmm_grp, cfmm_gloc, &
+                                cfmm_goff, cfmm_gmask, cfmm_nkonly, cfmm_kmask_on, cfmm_kmask_off, &
+                                cfmm_stats, cfmm_st_n, cfmm_st_kb, cfmm_st_kmax, cfmm_geo_near
    use quick_dnc_screen_module, only: scr_on, scr_dmax, scr_dpair, scr_conn, scr_set_bra, scr_clear_bra, scr_d, scr_c, &
         scr_stats, scr_n_visit, scr_n_schwarz, scr_n_comp, scr_n_jonly, scr_n_konly, scr_n_both
    implicit none
@@ -339,7 +341,8 @@ subroutine get_cshell_eridc_pairs(pfirst, pstride)
    double precision :: cutoffTest, qbra, thresh, dmaxall, cut
    double precision :: dij, dkl, dik, dil, djk, djl
    logical :: cij, ckl, cik, cil, cjk, cjl, done, needj, needk
-   integer :: p, q, a, kn, kq
+   integer :: p, q, a, kn, kq, qq, gm, g, kfar
+   integer(kind=8) :: go
    integer :: II, JJ, KK, LL, NBI1, NBI2, NBJ1, NBJ2, NBK1, NBK2, NBL1, NBL2
    common /hrrstore/II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2
 
@@ -374,15 +377,37 @@ subroutine get_cshell_eridc_pairs(pfirst, pstride)
          ! are in descending Schwarz order, so the early exit applies per atom
          ! and the quartets computed are exactly those of the full loop.
          a = cfmm_home(p)
-         do kn = near_ptr(a), near_ptr(a+1)-1
-            do kq = cfmm_hp_ptr(near_list(kn)), cfmm_hp_ptr(near_list(kn)+1)-1
-               call one_ket(cfmm_hp_list(kq), done)
-               if (done) exit
+         if (cfmm_groups > 0) then
+            ! near/far per group pair inside the near atoms (CFMM_GROUPS):
+            ! far quartets are skipped (2) or digested for exchange only (3);
+            ! quartets sharing a shell are always near
+            g = cfmm_grp(p)
+            go = cfmm_goff(g) - near_ptr(a) + 1
+            kfar = merge(2, 1, cfmm_groups == 2)
+            do kn = near_ptr(a), near_ptr(a+1)-1
+               gm = cfmm_gmask(go + kn)
+               do kq = cfmm_hp_ptr(near_list(kn)), cfmm_hp_ptr(near_list(kn)+1)-1
+                  qq = cfmm_hp_list(kq)
+                  if (btest(gm, cfmm_gloc(qq)) .or. quick_spl%ish(qq) == II .or. quick_spl%ish(qq) == JJ &
+                      .or. quick_spl%jsh(qq) == II .or. quick_spl%jsh(qq) == JJ) then
+                     call one_ket(qq, done, 0)
+                  else
+                     call one_ket(qq, done, kfar)
+                  endif
+                  if (done) exit
+               enddo
             enddo
-         enddo
+         else
+            do kn = near_ptr(a), near_ptr(a+1)-1
+               do kq = cfmm_hp_ptr(near_list(kn)), cfmm_hp_ptr(near_list(kn)+1)-1
+                  call one_ket(cfmm_hp_list(kq), done, 0)
+                  if (done) exit
+               enddo
+            enddo
+         endif
       else
          do q = 1, quick_spl%npair
-            call one_ket(q, done)
+            call one_ket(q, done, 0)
             if (done) exit
          enddo
       endif
@@ -394,9 +419,10 @@ contains
 
    ! Screen and compute the quartet (bra p | ket qq). done: the Schwarz
    ! bound has fallen below the threshold, so no later ket in this
-   ! (descending) list can pass either.
-   subroutine one_ket(qq, done)
-      integer, intent(in) :: qq
+   ! (descending) list can pass either. kmode: 0 normal; 1 exchange only
+   ! (its Coulomb part comes from the multipoles); 2 skip (far quartet).
+   subroutine one_ket(qq, done, kmode)
+      integer, intent(in) :: qq, kmode
       logical, intent(out) :: done
 
       done = .false.
@@ -410,6 +436,10 @@ contains
       if (KK < II) return
       LL = quick_spl%jsh(qq)
       if (cutoffTest .le. cut) return
+      if (kmode == 2) then
+         if (cfmm_stats .and. cfmm_filter) cfmm_st_n(5) = cfmm_st_n(5) + 1
+         return
+      endif
       if (scr_stats) scr_n_schwarz = scr_n_schwarz + 1
 
       if (scr_on) then
@@ -444,6 +474,20 @@ contains
          .or. (cjl .and. (dik*cutoffTest).gt.cut) &
          .or. (cil .and. (djk*cutoffTest).gt.cut) &
          .or. (cjk .and. (dil*cutoffTest).gt.cut)
+      if (cfmm_stats .and. cfmm_filter) call count_quartet(kmode)
+#ifndef OSHELL
+      if (kmode == 1) then
+         ! far by geometry: Coulomb from the multipoles, exchange exact
+         if (.not. needk) return
+         spl_pkl = qq
+         cfmm_nquart = cfmm_nquart + 1
+         cfmm_nkonly = cfmm_nkonly + 1
+         call cfmm_kmask_on(p, qq)
+         call cshell
+         call cfmm_kmask_off(p, qq)
+         return
+      endif
+#endif
       if (needj .or. needk) then
          if (scr_stats) then
             scr_n_comp = scr_n_comp + 1
@@ -464,6 +508,33 @@ contains
 #endif
       endif
    end subroutine one_ket
+
+   ! QUICK_CFMM_STATS: category of the quartet just screened (see
+   ! quick_cfmm_module); the exchange bound is Schwarz x density.
+   subroutine count_quartet(kmode)
+      integer, intent(in) :: kmode
+      double precision :: kb
+      kb = cutoffTest * max(djl, dik, djk, dil)
+      if (kmode == 1) then
+         if (needk) then
+            cfmm_st_n(4) = cfmm_st_n(4) + 1
+            cfmm_st_kb(2) = cfmm_st_kb(2) + kb
+            cfmm_st_kmax(2) = max(cfmm_st_kmax(2), kb)
+         else
+            cfmm_st_n(5) = cfmm_st_n(5) + 1
+         endif
+      else if (.not. (needj .or. needk)) then
+         cfmm_st_n(6) = cfmm_st_n(6) + 1
+      else if (cfmm_geo_near(quick_basis%katom(II), quick_basis%katom(KK))) then
+         cfmm_st_n(1) = cfmm_st_n(1) + 1
+      else if (needk) then
+         cfmm_st_n(2) = cfmm_st_n(2) + 1
+         cfmm_st_kb(1) = cfmm_st_kb(1) + kb
+         cfmm_st_kmax(1) = max(cfmm_st_kmax(1), kb)
+      else
+         cfmm_st_n(3) = cfmm_st_n(3) + 1
+      endif
+   end subroutine count_quartet
 
 #ifdef OSHELL
 end subroutine get_oshell_eridc_pairs

@@ -41,6 +41,9 @@
      logical :: deltaO
      logical :: cfmm_prod = .false.
      integer(kind=8) :: cfmm_nq0 = 0
+     ! far field already added this cycle (QUICK_CFMM_OVERLAP), and its time
+     logical :: cfmm_far_done = .false.
+     double precision :: cfmm_tfar = 0.0d0
      integer II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2, I, J
      common /hrrstore/II,JJ,KK,LL,NBI1,NBI2,NBJ1,NBJ2,NBK1,NBK2,NBL1,NBL2
      double precision tst, te, tred
@@ -171,6 +174,13 @@
            ! near mask) and the far-field J is added on the CPU afterwards
            call dnc_cfmm_begin()
            call dnc_cfmm_gpu_mask(.true.)
+           ! QUICK_CFMM_OVERLAP=1: start the GPU kernels, add the CPU far
+           ! field into o while they run, then wait for the GPU result
+           ! (gpu_get_cshell_eri adds it into o and does not launch again)
+           if (dnc_cfmm_overlap()) then
+              call gpu_launch_cshell_eri()
+              call dnc_cfmm_far()
+           endif
            call gpu_get_cshell_eri(deltaO, quick_qm_struct%o)
 
            ! O-compaction (9.14): when active, gpu_get_cshell_eri just
@@ -205,7 +215,8 @@
      if(bMPI) then
         if (quick_spl%npair > 0) then
            ! pair-list build, bra pairs dealt round-robin over the ranks;
-           ! the far field (QUICK_CFMM) is added by the master only
+           ! the far field (QUICK_CFMM): each rank adds that of its own atoms
+           ! (dnc_cfmm_end), summed with the Fock matrix afterwards
            call dnc_cfmm_begin()
            call getCshellEriDCPairs(quick_comm_rank+1, quick_comm_size)
            call dnc_cfmm_end()
@@ -433,7 +444,7 @@
 
 
   subroutine dnc_cfmm_begin()
-     use quick_cfmm_module, only: cfmm_setup, cfmm_report_setup, cfmm_filter, cfmm_nquart, cfmm_ready
+     use quick_cfmm_module, only: cfmm_setup, cfmm_report_setup, cfmm_filter, cfmm_nquart, cfmm_ready, cfmm_stats_reset
      integer :: stat, ierr
      logical, save :: reported = .false., noted_off = .false.
 
@@ -455,27 +466,58 @@
      ierr = 0
      call cfmm_setup(ierr)
      if (ierr /= 0) then
-        call PrtErr(iOutFile, 'CFMM: setup failed (the order CFMM_L / QUICK_CFMM_L must be 0..20)')
+        call PrtErr(iOutFile, 'CFMM: setup failed (the order CFMM_L / QUICK_CFMM_L must be 0..20; or no spherical basis, CFMM_SPH)')
         call quick_exit(iOutFile, 1)
      endif
      if (.not. reported) then
         if (master) call cfmm_report_setup(iOutFile)
+        if (master) call dump_subsystems()
         reported = .true.
      endif
      cfmm_nq0 = cfmm_nquart
      cfmm_filter = .true.
+     call cfmm_stats_reset()
   end subroutine dnc_cfmm_begin
+
+  ! diagnostic, with QUICK_CFMM_DUMP=1 (next to the CFMM dump files):
+  ! cfmm_dnc.dat, one line per subsystem: k, number of atoms, then the
+  ! atoms, core atoms given as negative numbers
+  subroutine dump_subsystems()
+     use quick_divcon_module, only: np, dcsub, dcsubn, dccore, dccoren
+     integer :: st, k, i, a, u
+     character(len=16) :: s
+     call get_environment_variable('QUICK_CFMM_DUMP', s, status=st)
+     if (st /= 0 .or. len_trim(s) == 0 .or. trim(s) == '0') return
+     open(newunit=u, file='cfmm_dnc.dat', status='replace')
+     do k = 1, np
+        write(u,'(i8,i8)', advance='no') k, dcsubn(k)
+        do i = 1, dcsubn(k)
+           a = dcsub(k,i)
+           if (any(dccore(k,1:dccoren(k)) == a)) a = -a
+           write(u,'(i8)', advance='no') a
+        enddo
+        write(u,*)
+     enddo
+     close(u)
+  end subroutine dump_subsystems
 
 
   subroutine dnc_cfmm_end()
      use quick_cfmm_module, only: cfmm_jfar, cfmm_filter, cfmm_nquart, cfmm_lmax, cfmm_pout, &
-          cfmm_nint_node, cfmm_nint_atom
-     double precision :: t0, t1, pmax
+          cfmm_nint_node, cfmm_nint_atom, cfmm_ladapt, cfmm_nterm, cfmm_cost_full, cfmm_cost_used, cfmm_stats_print, &
+          cfmm_stats, cfmm_st_n, cfmm_st_kb, cfmm_st_kmax
+     use iso_fortran_env, only: int64
+     double precision :: t0, t1
+     integer, save :: ncall = 0
+     integer :: stat, pcheck
+     character(len=16) :: sval
 
      integer(kind=8) :: nq, nqsum
-     character(len=24) :: cnq
+     character(len=24) :: cnq, cpout
 #ifdef MPIV
      integer :: ierr
+     integer(int64) :: stn(6)
+     double precision :: stkb(2), stkm(2)
 #endif
 
      if (.not. cfmm_prod) return
@@ -485,23 +527,84 @@
 #if defined MPIV && !defined CUDA_MPIV && !defined HIP_MPIV
      ! each rank computed its share of the exact quartets
      if (bMPI) call MPI_REDUCE(nq, nqsum, 1, MPI_INTEGER8, MPI_SUM, 0, quick_comm, ierr)
+     ! QUICK_CFMM_STATS: totals over the ranks (counters are reset each cycle)
+     if (bMPI .and. cfmm_stats) then
+        call MPI_REDUCE(cfmm_st_n, stn, 6, MPI_INTEGER8, MPI_SUM, 0, quick_comm, ierr)
+        call MPI_REDUCE(cfmm_st_kb, stkb, 2, MPI_DOUBLE_PRECISION, MPI_SUM, 0, quick_comm, ierr)
+        call MPI_REDUCE(cfmm_st_kmax, stkm, 2, MPI_DOUBLE_PRECISION, MPI_MAX, 0, quick_comm, ierr)
+        if (master) then
+           cfmm_st_n = stn
+           cfmm_st_kb = stkb
+           cfmm_st_kmax = stkm
+        endif
+     endif
 #endif
-     ! The rank results are summed into the master's Fock matrix, so the
-     ! far field (from the full density, held by every rank) is added once.
+     ! Every rank adds the far field of its own atoms' pairs to its part of
+     ! the Fock matrix; the parts are summed with the Fock matrix afterwards.
+     call dnc_cfmm_far()
+     t0 = 0.0d0
+     t1 = cfmm_tfar
+     cfmm_far_done = .false.
      if (.not. master) return
-     call cpu_time(t0)
-     ! added straight into the Fock matrix (no nbasis x nbasis temporary)
-     call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, quick_qm_struct%o, add=.true.)
-     call cpu_time(t1)
-     pmax = cfmm_pout(quick_qm_struct%dense)
+     ! |P| outside the density pattern (exactly 0 by construction): a dense
+     ! nbasis^2 scan, so done in the first cycle only, or every cycle with
+     ! QUICK_CFMM_PCHECK=1 (a nonzero value)
+     ncall = ncall + 1
+     pcheck = 0
+     call get_environment_variable('QUICK_CFMM_PCHECK', sval, status=stat)
+     if (stat == 0) read(sval, *, iostat=stat) pcheck
+     if (ncall == 1 .or. pcheck /= 0) then
+        write(cpout,'(es10.3)') cfmm_pout(quick_qm_struct%dense)
+     else
+        cpout = '(not checked)'
+     endif
      write(cnq,'(i0)') nqsum
 #if defined CUDA || defined CUDA_MPIV || defined HIP || defined HIP_MPIV
      if (quick_method%bGPU) cnq = 'on the GPU'
 #endif
      write(iOutFile,'(" CFMM: exact quartets ",a,", far-field J cpu s ",f8.3, &
-          &" (",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",es10.3)') &
-          trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, pmax
+          &" (this rank: ",i0," box and ",i0," atom interactions), max |P| outside the density pattern = ",a)') &
+          trim(cnq), t1 - t0, cfmm_nint_node, cfmm_nint_atom, trim(adjustl(cpout))
+     call cfmm_stats_print(iOutFile)
+     if (cfmm_ladapt .and. ncall == 1) write(iOutFile,'(" CFMM: order per term (QUICK_CFMM_LADAPT): ",i0, &
+          &" terms on this rank at ",f5.1," % of the full-order cost")') cfmm_nterm, &
+          100.0d0*dble(cfmm_cost_used)/dble(max(cfmm_cost_full,1_8))
   end subroutine dnc_cfmm_end
+
+
+  !-----------------------------------------------------------------
+  ! The far-field J of this cycle, added straight into the Fock matrix
+  ! (no nbasis x nbasis temporary); once per cycle. Called by
+  ! dnc_cfmm_end, or earlier, while the GPU kernels run (QUICK_CFMM_OVERLAP).
+  !-----------------------------------------------------------------
+  subroutine dnc_cfmm_far()
+     use quick_cfmm_module, only: cfmm_jfar, cfmm_lmax, cfmm_nterm, cfmm_cost_full, cfmm_cost_used
+     double precision :: t0, t1
+     if (.not. cfmm_prod .or. cfmm_far_done) return
+     cfmm_nterm = 0
+     cfmm_cost_full = 0
+     cfmm_cost_used = 0
+     call cpu_time(t0)
+     call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, quick_qm_struct%o, add=.true.)
+     call cpu_time(t1)
+     cfmm_tfar = t1 - t0
+     cfmm_far_done = .true.
+  end subroutine dnc_cfmm_far
+
+
+  ! QUICK_CFMM_OVERLAP=1 (default 0): far field on the CPU while the GPU
+  ! computes the near field. Closed shell, CFMM on.
+  logical function dnc_cfmm_overlap() result(yes)
+     integer :: stat, v
+     character(len=16) :: sval
+     yes = .false.
+     if (.not. cfmm_prod) return
+     call get_environment_variable('QUICK_CFMM_OVERLAP', sval, status=stat)
+     if (stat /= 0) return
+     v = 0
+     read(sval, *, iostat=stat) v
+     yes = (stat == 0 .and. v /= 0)
+  end function dnc_cfmm_overlap
 
 
   !-----------------------------------------------------------------
@@ -551,7 +654,7 @@
   !-----------------------------------------------------------------
   subroutine dnc_cfmm_check()
      use quick_cfmm_module, only: cfmm_setup, cfmm_report_setup, cfmm_jfar, cfmm_filter, &
-          cfmm_nquart, cfmm_lmax
+          cfmm_nquart, cfmm_lmax, cfmm_sph, cfmm_hred
      use quick_basis_module, only: quick_basis
      use iso_fortran_env, only: int64
      integer :: stat, ierr, lt, i, j
@@ -575,7 +678,7 @@
      ierr = 0
      call cfmm_setup(ierr)
      if (ierr /= 0) then
-        write(iOutFile,'(" CFMM CHECK: setup failed (QUICK_CFMM_L must be 0..20)")')
+        write(iOutFile,'(" CFMM CHECK: setup failed (QUICK_CFMM_L must be 0..20; or no spherical basis, CFMM_SPH)")')
         return
      endif
      if (.not. reported) then
@@ -645,6 +748,38 @@
              &" Ha (",es10.3," kcal/mol)   cpu s ",f8.3)') &
              lt, dmax, dout, de, de*627.5095d0, t4-t3
      enddo
+     ! spherical stored moments: the same far field from the Cartesian moments
+     if (cfmm_sph) then
+        block
+           double precision, allocatable :: jc(:,:), js(:,:)
+           allocate(jc(nbasis,nbasis), js(nbasis,nbasis))
+           call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, jc, cart=.true.)
+           call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, js)
+           write(iOutFile,'(" CFMM CHECK:   spherical vs Cartesian far field, L = ",i0,": max difference ",es10.3, &
+                &" (max |J far| ",es10.3,")")') cfmm_lmax, maxval(abs(js - jc)), maxval(abs(jc))
+           deallocate(jc, js)
+        end block
+     endif
+     ! harmonic-reduced interactions: the same far field with the full ones
+     if (cfmm_hred) then
+        block
+           double precision, allocatable :: jc(:,:), js(:,:)
+           double precision :: tc0, tc1, ts0, ts1
+           allocate(jc(nbasis,nbasis), js(nbasis,nbasis))
+           cfmm_hred = .false.
+           call cpu_time(tc0)
+           call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, jc)
+           call cpu_time(tc1)
+           cfmm_hred = .true.
+           call cpu_time(ts0)
+           call cfmm_jfar(quick_qm_struct%dense, cfmm_lmax, js)
+           call cpu_time(ts1)
+           write(iOutFile,'(" CFMM CHECK:   harmonic-reduced vs full interactions, L = ",i0,": max difference ",es10.3, &
+                &" (max |J far| ",es10.3,"); cpu s full ",f8.3,", reduced ",f8.3)') cfmm_lmax, maxval(abs(js - jc)), &
+                maxval(abs(jc)), tc1 - tc0, ts1 - ts0
+           deallocate(jc, js)
+        end block
+     endif
      ! where the largest difference sits (last order)
      block
         integer :: loc(2)
