@@ -12,7 +12,8 @@ subroutine mfcc(natomsaved)
                                  mfcc_chg_seq, mfcc_chg_val, mfcc_chg_used, mfcc_upcase
    use quick_mfcc_module
    use quick_mfcc_repeat_module, only: mfcc_rpt_assign, mfcc_rpt_dealloc, mfcc_rpt_done, &
-                                       mfcc_rpt_nrep, mfcc_rpt_repof
+                                       mfcc_rpt_nrep, mfcc_rpt_repof, &
+                                       mfcc_rpt_nskip, MFCC_RPT_MAXAT
    use quick_mpi_module, only: master
 !   use quick_method_module
 
@@ -1633,6 +1634,9 @@ subroutine mfcc(natomsaved)
            close(iMfccRptXyzFile)
            write(ioutfile,'(" MFCC RPT: ",i6," standalone fragments collapse to ",i0, &
                  &" solved sub-molecule(s)")') nmfccextra,mfcc_rpt_nrep+count(mfcc_rpt_repof .eq. 0)
+           if (mfcc_rpt_nskip .gt. 0) &
+              write(ioutfile,'("           ",i6," of them were over ",i0, &
+                    &" atoms and were not tested for reuse")') mfcc_rpt_nskip,MFCC_RPT_MAXAT
            write(ioutfile,*) "MFCC wrote the collapsed geometries to ", trim(mfccRptXyzFileName)
         endif
      endif
@@ -1650,14 +1654,16 @@ end subroutine mfcc
 ! collapse = .false. writes every fragment, which is the original dump. !
 ! collapse = .true. writes only the sub-molecules that get their own    !
 ! SCF: all the peptide fragments and caps, one frame per repeated        !
-! species, and any standalone fragment that matched no representative    !
-! and is therefore solved individually. A representative's frame says    !
-! how many copies it stands for, so the file explains itself.            !
+! species, and any standalone fragment that matched no representative,   !
+! or was too large to be tested for one, and is therefore solved          !
+! individually. A representative's frame says how many copies it stands   !
+! for, so the file explains itself.                                       !
 !_______________________________________________________________________!
 subroutine mfcc_write_frag_xyz(iunit,collapse,xname)
    use quick_mfcc_module
    use quick_mfcc_repeat_module, only: mfcc_rpt_repof, mfcc_rpt_ncopies, &
-                                       mfcc_rpt_nrep, mfcc_rpt_rmsdrep, mfcc_rpt_done
+                                       mfcc_rpt_nrep, mfcc_rpt_rmsdrep, mfcc_rpt_done, &
+                                       MFCC_RPT_MAXAT
    implicit none
 
    integer, intent(in) :: iunit
@@ -1708,6 +1714,10 @@ subroutine mfcc_write_frag_xyz(iunit,collapse,xname)
                   &" | charge ",i0," | only copy, nothing reused from it")') &
                   ir,mfcc_rpt_nrep,xname(kx),mfccatom(k),mfcccharge(k)
          endif
+      else if (mfccatom(k) .gt. MFCC_RPT_MAXAT) then
+         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a4," | atoms ",i0, &
+               &" | charge ",i0," | too large to be a repeat candidate, solved on its own")') &
+               kx,nmfccextra,xname(kx),mfccatom(k),mfcccharge(k)
       else
          write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a4," | atoms ",i0, &
                &" | charge ",i0," | matched no representative, solved on its own")') &
