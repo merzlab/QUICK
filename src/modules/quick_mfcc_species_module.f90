@@ -19,7 +19,7 @@
 module quick_mfcc_species_module
    implicit none
    private
-   public :: mfcc_is_amino_acid, mfcc_species_charge, mfcc_species_kind
+   public :: mfcc_is_amino_acid, mfcc_species_charge, mfcc_species_kind, mfcc_upcase
    public :: mfcc_chg_read, mfcc_chg_lookup, mfcc_chg_free
    public :: mfcc_chg_n, mfcc_chg_name, mfcc_chg_seq, mfcc_chg_val, mfcc_chg_used
 
@@ -37,7 +37,7 @@ module quick_mfcc_species_module
    ! user state the charge of any residue by name and number.            !
    !--------------------------------------------------------------------!
    integer :: mfcc_chg_n = 0
-   character(len=3), allocatable :: mfcc_chg_name(:)
+   character(len=4), allocatable :: mfcc_chg_name(:)
    integer, allocatable :: mfcc_chg_seq(:)
    integer, allocatable :: mfcc_chg_val(:)
    ! Set when an entry has been matched to a residue, so mfcc_start can
@@ -49,12 +49,68 @@ module quick_mfcc_species_module
    ! neutral lysine, HID/HIE/HIP the histidine states, CYX disulfide-bonded
    ! cysteine, CYM deprotonated, ASH/GLH protonated acids, HYP hydroxyproline,
    ! ACE/NME/NHE the terminal caps.
-   integer, parameter :: NAA = 37
-   character(len=3), parameter :: AA_NAMES(NAA) = [ character(len=3) :: &
+   !
+   ! CHARMM writes the histidine states under different names: HSD and HSE are
+   ! the two neutral tautomers (proton on ND1 and on NE2, so HSD = HID and
+   ! HSE = HIE) and HSP is the protonated, +1 form (= HIP). They are ordinary
+   ! chain residues; omitting them put every histidine of a CHARMM-prepared
+   ! structure into the standalone-fragment list and broke the backbone scan
+   ! at each one.
+   !
+   ! Residue names are held in four characters, not three. The pdb standard
+   ! puts the name in columns 18:20, but CHARMM and the force fields derived
+   ! from it write four-character names into 18:21 -- POPC, POPS, CHL1, TIP3,
+   ! PAPC, SDPC, PSPC. Reading only three characters mapped POPC and POPS both
+   ! onto POP, and those two differ in exactly the thing that matters: POPS
+   ! carries -1 and POPC is neutral, so a membrane of 57 POPC and 20 POPS lost
+   ! 20 units of charge with nothing left in the name to recover it from.
+   ! Three-character names simply occupy the first three and compare the same,
+   ! because every name here is left-justified by adjustl before use.
+   integer, parameter :: NAA = 40
+   character(len=4), parameter :: AA_NAMES(NAA) = [ character(len=4) :: &
       'ALA','ARG','ASN','ASP','CYS','GLN','GLU','GLY','HIS','ILE', &
       'LEU','LYS','MET','PHE','PRO','SER','THR','TRP','TYR','VAL', &
       'LYN','HID','HIE','HIP','CYX','CYM','ASH','GLH','HYP','ARN', &
-      'ACE','NME','NHE','TYM','SEC','PYL','MSE' ]
+      'ACE','NME','NHE','TYM','SEC','PYL','MSE', &
+      'HSD','HSE','HSP' ]
+
+   ! Water, by every name the common force fields give it. TIP3 and TIP4 used
+   ! to be matched only by accident: the name was read three characters wide,
+   ! so TIP3 arrived as TIP and hit the entry below it. Once the name is read
+   ! in full that coincidence disappears, and the four-character spellings have
+   ! to be listed explicitly or every water in a CHARMM file stops being
+   ! recognised as solvent.
+   integer, parameter :: NSOLV = 10
+   character(len=4), parameter :: SOLV_NAMES(NSOLV) = [ character(len=4) :: &
+      'WAT','HOH','SOL','T3P','TIP','TIP3','TIP4','TIP5','SPC','SPCE' ]
+
+   ! Membrane lipids and sterols. These are polyatomic, so they cannot be
+   ! carried by the monatomic ion table, and until they are named here every
+   ! one of them is an unrecognised residue that the caller warns about and
+   ! treats as neutral. For the phosphocholines, the phosphoethanolamines and
+   ! sphingomyelin that guess is right -- the phosphate -1 and the quaternary
+   ! amine +1 cancel -- but for phosphatidylserine it is not, and a membrane
+   ! built from POPC and POPS is exactly where the error shows up.
+   !
+   ! The charges here are formal charges at neutral pH. They are stated from
+   ! the chemistry of the head group, not measured from the structure, so a
+   ! file that protonates a head group differently needs MFCCCHG to say so.
+   integer, parameter :: NLIP0 = 12
+   character(len=4), parameter :: LIPID_NEUTRAL(NLIP0) = [ character(len=4) :: &
+      'POPC','PAPC','SDPC','PSPC','DOPC','DPPC','DMPC', &   ! phosphocholines
+      'POPE','DOPE', &                                      ! phosphoethanolamines
+      'SSM','PSM', &                                        ! sphingomyelins
+      'CHL1' ]                                              ! cholesterol (CHARMM)
+
+   ! Anionic head groups: the phosphate -1 is not cancelled. Phosphatidylserine
+   ! carries a carboxylate -1 and an ammonium +1 as well, which cancel, leaving
+   ! the phosphate; phosphatidylglycerol and phosphatidylinositol have neutral
+   ! head groups over the phosphate.
+   integer, parameter :: NLIPM = 6
+   character(len=4), parameter :: LIPID_ANIONIC(NLIPM) = [ character(len=4) :: &
+      'POPS','DOPS', &                                      ! phosphatidylserines
+      'POPG','DOPG', &                                      ! phosphatidylglycerols
+      'POPI','SAPI' ]                                       ! phosphatidylinositols
 
 contains
 
@@ -64,11 +120,11 @@ contains
    logical function mfcc_is_amino_acid(resnm) result(isaa)
       implicit none
       character(len=*), intent(in) :: resnm
-      character(len=3) :: r
+      character(len=4) :: r
       integer :: i
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
       isaa = .false.
       do i = 1, NAA
          if (r .eq. AA_NAMES(i)) then
@@ -81,25 +137,38 @@ contains
 
    !--------------------------------------------------------------------!
    ! Kind of non-peptide residue, for reporting only.                   !
-   !   1 solvent   2 monatomic   3 polyatomic (ligand)                  !
+   !   1 solvent   2 monatomic   3 polyatomic (ligand)   4 lipid/sterol   !
    !--------------------------------------------------------------------!
    integer function mfcc_species_kind(resnm, nat) result(kind)
       implicit none
       character(len=*), intent(in) :: resnm
       integer, intent(in) :: nat
-      character(len=3) :: r
+      character(len=4) :: r
+      integer :: i
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
 
-      if (r.eq.'WAT' .or. r.eq.'HOH' .or. r.eq.'SOL' .or. r.eq.'T3P' .or. &
-          r.eq.'TIP') then
-         kind = 1
-      else if (nat .eq. 1) then
-         kind = 2
-      else
-         kind = 3
-      endif
+      kind = 3
+      do i = 1, NSOLV
+         if (r .eq. SOLV_NAMES(i)) then
+            kind = 1
+            return
+         endif
+      enddo
+      do i = 1, NLIP0
+         if (r .eq. LIPID_NEUTRAL(i)) then
+            kind = 4
+            return
+         endif
+      enddo
+      do i = 1, NLIPM
+         if (r .eq. LIPID_ANIONIC(i)) then
+            kind = 4
+            return
+         endif
+      enddo
+      if (nat .eq. 1) kind = 2
    end function mfcc_species_kind
 
 
@@ -117,23 +186,62 @@ contains
       character(len=*), intent(in) :: resnm
       integer, intent(in) :: nat
       logical, intent(out) :: unknown
-      character(len=3) :: r
+      character(len=4) :: r
+      integer :: i
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
       unknown = .false.
       chg = 0
 
-      select case (r)
-      case ('WAT','HOH','SOL','T3P','TIP')
+      ! Solvent, hydroxide and the lipids are named independently of their
+      ! atom count, so they are settled before the monatomic guard below.
+      do i = 1, NSOLV
+         if (r .eq. SOLV_NAMES(i)) then
+            chg = 0
+            return
+         endif
+      enddo
+      do i = 1, NLIP0
+         if (r .eq. LIPID_NEUTRAL(i)) then
+            chg = 0
+            return
+         endif
+      enddo
+      do i = 1, NLIPM
+         if (r .eq. LIPID_ANIONIC(i)) then
+            chg = -1
+            return
+         endif
+      enddo
+      if (r .eq. 'OH') then
+         chg = -1
+         return
+      endif
+
+      ! Everything below is a monatomic ion, so a residue carrying more than
+      ! one atom cannot be one however it is named. The guard matters because
+      ! these short names are not unique across conventions: CLA is
+      ! chloride in CHARMM but chlorophyll a in the PDB chemical component
+      ! dictionary, and CA is calcium in the PDB but reads as an alpha carbon
+      ! elsewhere. Requiring nat == 1 makes the wrong reading impossible
+      ! rather than merely unlikely, and a multi-atom residue with one of
+      ! these names falls through to unknown, which the caller warns about.
+      if (nat .ne. 1) then
+         unknown = .true.
          chg = 0
-      case ('NA','LI','K','RB','CS','AG')
+         return
+      endif
+
+      select case (r)
+      ! SOD and CLA are the CHARMM names for sodium and chloride.
+      case ('NA','LI','K','RB','CS','AG','SOD')
          chg = 1
       case ('MG','CA','ZN','MN','NI','CO','SR','BA','CU')
          chg = 2
       case ('AL','CR')
          chg = 3
-      case ('CL','BR','F','I','OH')
+      case ('CL','BR','F','I','CLA')
          chg = -1
       case default
          unknown = .true.
@@ -167,7 +275,7 @@ contains
       integer, intent(inout) :: ierr
 
       character(len=200) :: line
-      character(len=3) :: nm
+      character(len=4) :: nm
       integer :: ios, nline, k, iseq, ival, ia, j
       logical :: exists
 
@@ -190,7 +298,7 @@ contains
                ierr = 34
                return
             endif
-            mfcc_chg_name = '   '
+            mfcc_chg_name = '    '
             mfcc_chg_seq = 0
             mfcc_chg_val = 0
             mfcc_chg_used = .false.
@@ -222,7 +330,7 @@ contains
                ierr = 49
                return
             endif
-            call mfcc_upcase3(nm)
+            call mfcc_upcase(nm)
             mfcc_chg_name(nline) = nm
             mfcc_chg_seq(nline) = iseq
             mfcc_chg_val(nline) = ival
@@ -232,12 +340,17 @@ contains
 
       mfcc_chg_n = nline
 
-      ! Two entries for one residue number would make the result depend on the
-      ! order they happen to be scanned in.
+      ! Two entries for the same residue would make the result depend on the
+      ! order they happen to be scanned in. The same number under two different
+      ! names is not a duplicate, though: a pdb that restarts its numbering per
+      ! segment can hold a ligand and an ion that share a number, and naming
+      ! both is the only way to charge both.
       do k = 1, mfcc_chg_n
          do j = k+1, mfcc_chg_n
-            if (mfcc_chg_seq(j) .eq. mfcc_chg_seq(k)) then
-               write(io,'(" Residue ",i0," is listed twice in ",a)') mfcc_chg_seq(k), trim(fname)
+            if (mfcc_chg_seq(j) .eq. mfcc_chg_seq(k) .and. &
+                mfcc_chg_name(j) .eq. mfcc_chg_name(k)) then
+               write(io,'(" Residue ",a,1x,i0," is listed twice in ",a)') &
+                     trim(mfcc_chg_name(k)), mfcc_chg_seq(k), trim(fname)
                ierr = 49
                return
             endif
@@ -256,37 +369,41 @@ contains
    !--------------------------------------------------------------------!
    ! mfcc_chg_lookup                                                    !
    !                                                                    !
-   ! Is there an override for this residue? Matching is by residue       !
-   ! number; the name is then compared as a check on the user, and a     !
-   ! mismatch is reported through nameref so the caller can refuse to    !
-   ! run rather than silently charge the wrong residue.                  !
+   ! Is there an override for this residue? Matching is on the residue    !
+   ! name and number together, because the number alone is not an         !
+   ! identity: a pdb that restarts numbering per segment can carry a       !
+   ! ligand and a chloride both numbered 501.                             !
+   !                                                                     !
+   ! There is deliberately no check that a number carrying a different    !
+   ! name is a user error. It cannot be told apart from a number          !
+   ! legitimately shared by two residues, and treating it as an error     !
+   ! aborted a run whose override was perfectly well formed -- the        !
+   ! chloride sharing 501 with the ligand tripped it. A name that matches !
+   ! nothing is caught instead by the unused-entry check in mfcc_start,   !
+   ! which is unambiguous: every entry must have applied to some residue. !
    !--------------------------------------------------------------------!
-   subroutine mfcc_chg_lookup(iseq, resnm, chg, found, mismatch, nameref)
+   subroutine mfcc_chg_lookup(iseq, resnm, chg, found)
       implicit none
       integer, intent(in) :: iseq
       character(len=*), intent(in) :: resnm
       integer, intent(out) :: chg
-      logical, intent(out) :: found, mismatch
-      character(len=3), intent(out) :: nameref
+      logical, intent(out) :: found
       integer :: k
-      character(len=3) :: r
+      character(len=4) :: r
 
       chg = 0
       found = .false.
-      mismatch = .false.
-      nameref = '   '
       if (mfcc_chg_n .le. 0) return
 
       r = adjustl(resnm)
-      call mfcc_upcase3(r)
+      call mfcc_upcase(r)
 
       do k = 1, mfcc_chg_n
          if (mfcc_chg_seq(k) .ne. iseq) cycle
+         if (mfcc_chg_name(k) .ne. r) cycle
          found = .true.
-         nameref = mfcc_chg_name(k)
          chg = mfcc_chg_val(k)
          mfcc_chg_used(k) = .true.
-         if (mfcc_chg_name(k) .ne. r) mismatch = .true.
          return
       enddo
 
@@ -303,14 +420,16 @@ contains
    end subroutine mfcc_chg_free
 
 
-   subroutine mfcc_upcase3(r)
+   ! Length-agnostic: it was fixed at three characters, which silently left the
+   ! fourth character of a CHARMM residue name in whatever case the file used.
+   subroutine mfcc_upcase(r)
       implicit none
-      character(len=3), intent(inout) :: r
+      character(len=*), intent(inout) :: r
       integer :: i, ic
-      do i = 1, 3
+      do i = 1, len(r)
          ic = ichar(r(i:i))
          if (ic .ge. 97 .and. ic .le. 122) r(i:i) = char(ic-32)
       enddo
-   end subroutine mfcc_upcase3
+   end subroutine mfcc_upcase
 
 end module quick_mfcc_species_module

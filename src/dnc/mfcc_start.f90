@@ -9,10 +9,11 @@ subroutine mfcc(natomsaved)
    use quick_molspec_module, only: quick_molspec
    use quick_mfcc_species_module, only: mfcc_is_amino_acid, mfcc_species_charge, mfcc_species_kind, &
                                  mfcc_chg_read, mfcc_chg_lookup, mfcc_chg_n, mfcc_chg_name, &
-                                 mfcc_chg_seq, mfcc_chg_val, mfcc_chg_used
+                                 mfcc_chg_seq, mfcc_chg_val, mfcc_chg_used, mfcc_upcase
    use quick_mfcc_module
    use quick_mfcc_repeat_module, only: mfcc_rpt_assign, mfcc_rpt_dealloc, mfcc_rpt_done, &
-                                       mfcc_rpt_nrep, mfcc_rpt_repof
+                                       mfcc_rpt_nrep, mfcc_rpt_repof, &
+                                       mfcc_rpt_nskip, MFCC_RPT_MAXAT
    use quick_mpi_module, only: master
 !   use quick_method_module
 
@@ -29,7 +30,14 @@ subroutine mfcc(natomsaved)
    double precision,allocatable::coord(:,:)    ! cooridnates
    integer,allocatable::class(:),ttnumber(:)   ! class and residue number
    character*4,allocatable::atomname(:)        ! atom name
-   character*3,allocatable::residue(:)         ! residue name
+   ! The element of each atom, taken from the pdb element column (77:78) when
+   ! the file supplies it and derived from the atom name only as a fallback.
+   ! The name is not a reliable source: a pdb right-justifies the symbol in
+   ! columns 13:14, but CHARMM names its monatomic ions SOD and CLA, which sit
+   ! in 14:16 and leave ' S' and ' C' in that window -- so sodium was read as
+   ! sulfur and chloride as carbon. The element column says NA and CL.
+   character*2,allocatable::atomelem(:)        ! element symbol, upper case
+   character*4,allocatable::residue(:)         ! residue name (cols 18:21, see quick_mfcc_species_module)
    integer natomsaved
    integer,allocatable::mselectC(:),mselectN(:),mselectCA(:)
    character*80 :: pdbline                     ! raw PDB record buffer
@@ -44,7 +52,13 @@ subroutine mfcc(natomsaved)
    integer, allocatable :: xresof(:)           ! resSeq -> standalone fragment index, 0 if peptide
    integer, allocatable :: xfirst(:), xlast(:) ! atom range of each standalone fragment
    integer, allocatable :: xseq(:)             ! pdb resSeq of each standalone fragment
-   character(len=3), allocatable :: xname(:)   ! residue name of each standalone fragment
+   character(len=4), allocatable :: xname(:)   ! residue name of each standalone fragment
+   ! Residue identity, as a key built from the pdb fields that actually name a
+   ! residue, and the pdb sequence number of each residue once numbered.
+   character(len=14), allocatable :: reskey(:) ! segID//chain//resSeq//iCode//resName
+   integer, allocatable :: pdbseq(:)           ! pdb resSeq of residue 1..nres
+   integer, allocatable :: pepseq(:)           ! pdb resSeq of peptide residue 1..npep
+   character(len=4), allocatable :: pepname(:) ! its residue name
    ! MFCCCHG charge overrides
    integer :: chgovr, ichg, ip, ifirst, nchgapp, chgtot, nhit
    ! Disulfide bridges. sspart(i) is the atom index of the sulfur that atom i is
@@ -56,11 +70,24 @@ subroutine mfcc(natomsaved)
    ! distorted or modestly refined structure while staying far below any
    ! non-bonded S..S contact, which does not come within 3 Angstrom.
    double precision, parameter :: SS_MAX = 2.5d0
-   logical :: ovrfound, ovrbad
-   character(len=3) :: ovrname
+   ! Chain breaks. brkres(k) is true when peptide residues k and k+1 are not
+   ! joined by a peptide bond: a different chain, or a gap where residues are
+   ! missing from a disordered loop.
+   logical, allocatable :: brkres(:)
+   integer :: nbrk
+   double precision :: rcn
+   ! A peptide C-N bond is 1.32-1.34 Angstrom. 2.0 leaves room for a distorted
+   ! or modestly refined structure while staying far below the separation of
+   ! two residues that are merely adjacent in the file: the nearest non-bonded
+   ! C..N contact in a folded protein does not come within 2.5 Angstrom, and
+   ! across a true chain break the two atoms are usually tens of Angstrom apart.
+   double precision, parameter :: PEPTIDE_CN_MAX = 2.0d0
+   logical :: ovrfound
    integer :: maxres, ires2, npep, nxtra, pep_first, pep_last
    integer, allocatable :: natres(:)
-   integer :: nsolv, nion, nlig, nunk, kx, nat_x
+   integer :: nsolv, nion, nlig, nlip, nunk, kx, nat_x
+   integer :: nres, maxpdbseq, rfirst, ia2
+   logical :: newres
    logical :: chgunknown
    logical :: cterm_oxt                        ! C terminus carries OXT
    real(8)::xx,yy,zz,ym,zm
@@ -83,6 +110,9 @@ subroutine mfcc(natomsaved)
    allocate(class(number))
    allocate(ttnumber(number))
    allocate(atomname(number))
+   allocate(atomelem(number))
+   allocate(reskey(number))
+   allocate(pdbseq(number))
    allocate(residue(number))
 
    allocate(mselectC(number))
@@ -111,14 +141,31 @@ subroutine mfcc(natomsaved)
      if (pdbline(1:4).ne.'ATOM'.and.pdbline(1:6).ne.'HETATM') cycle
      i=i+1
      read(pdbline,100)sn(i),ttnumber(i),atomname(i),residue(i),class(i),(coord(j,i),j=1,3)
+     ! Left-justify the residue name so everything downstream can compare it
+     ! against a plain literal. The pdb standard right-justifies a name shorter
+     ! than the field, so calcium is written ' CA' and would never equal 'CA'.
+     ! atomname is deliberately left alone: the backbone scan matches ' C  '
+     ! and ' N  ' including the leading blank, which is what keeps a carbon
+     ! named 'C' in a ligand from being read as a backbone carbonyl.
+     residue(i) = adjustl(residue(i))
+     ! Everything the pdb uses to name a residue, in one key. The segment id
+     ! matters as much as the number here: this file carries four protein
+     ! chains (PROA..PROD) plus MEMB, TIP3 and IONS, all under chain id 'X',
+     ! and each segment restarts its numbering, so the number alone is not an
+     ! identity.
+     reskey(i) = pdbline(73:76)//pdbline(22:22)//pdbline(23:26)//pdbline(27:27)//pdbline(18:21)
+     atomelem(i) = adjustl(pdbline(77:78))
+     call mfcc_upcase(atomelem(i))
+     if (len_trim(atomelem(i)) .eq. 0) atomelem(i) = mfcc_element(atomname(i))
 ! Residue sequence number is columns 23-26 of a pdb ATOM record. Reading it as
 ! 3x,I3 skips column 23 and takes only 24-26, so anything past residue 999 comes
 ! back silently truncated to its last three digits: T4-Lysozyme's last water,
 ! residue 9382, was read as 382. Every residue above 999 then collapses onto a
-! wrong, already-occupied residue index. 2x,I4 skips the blank and the chain id
-! and reads the whole field. Files with 999 residues or fewer parse identically
-! either way, since column 23 is blank for them.
-100  format(a6,1x,I4,1x,a4,1x,a3,2x,I4,4x,3f8.3)
+! wrong, already-occupied residue index. Reading the name as a4 takes columns
+! 18:21, so the following 1x skips the chain id in column 22 and I4 reads the
+! whole 23:26 field. Files with 999 residues or fewer parse identically either
+! way, since column 23 is blank for them.
+100  format(a6,1x,I4,1x,a4,1x,a4,1x,I4,4x,3f8.3)
    enddo
    close(iPDBFile)
 
@@ -145,10 +192,10 @@ subroutine mfcc(natomsaved)
    sspart = 0
    nss = 0
    do i = 1, number
-     if (mfcc_element(atomname(i)) .ne. 'S ') cycle
+     if (atomelem(i) .ne. 'S ') cycle
      if (sspart(i) .ne. 0) cycle
      do j = i+1, number
-       if (mfcc_element(atomname(j)) .ne. 'S ') cycle
+       if (atomelem(j) .ne. 'S ') cycle
        if (sspart(j) .ne. 0) cycle
        ssd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                  + (coord(3,i)-coord(3,j))**2)
@@ -156,7 +203,7 @@ subroutine mfcc(natomsaved)
          sspart(i) = j
          sspart(j) = i
          nss = nss + 1
-         write(ioutfile,'(" MFCC disulfide: atoms ",i7," and ",i7,"  (",a3,i5," - ",a3,i5,")  ", &
+         write(ioutfile,'(" MFCC disulfide: atoms ",i7," and ",i7,"  (",a4,i5," - ",a4,i5,")  ", &
                &f6.3," A")') i,j,residue(i),class(i),residue(j),class(j),ssd
          exit
        endif
@@ -192,14 +239,53 @@ subroutine mfcc(natomsaved)
 ! one per water, one per ion, one per ligand, each with no caps because there
 ! is no bond to cut.
 ! ---------------------------------------------------------------------
+! Residues are numbered by contiguous block, not by the pdb sequence number.
+! The number is not unique: in the 5-HT2A membrane system 3493 distinct values
+! cover some 16000 molecules, because each segment restarts its numbering, so
+! resSeq 98 is an ALA in PROA and also a POPC, a SOD and a TIP3. Indexing by it
+! made every atom sharing a peptide residue's number read as peptide, which
+! pushed the end of the chain from atom 15385 to 76636 and put 49385 solvent
+! and lipid atoms inside the peptide span.
+!
+! A new residue therefore starts when the key changes, and also when an atom
+! name repeats inside the residue being accumulated. The repeat test is not
+! belt and braces: CHARMM writes consecutive, distinct waters under one number
+! -- 9609 adjacent pairs in this file share one -- and they are identical in
+! every other field, so the atom name cycling back to OH2 is the only evidence
+! that a new molecule has started.
   maxres = 0
+  maxpdbseq = 0
+  nres = 0
+  rfirst = 1
   do i = 1, number
-    maxres = max(maxres, class(i))
+    newres = .false.
+    if (i .eq. 1) then
+      newres = .true.
+    else if (reskey(i) .ne. reskey(i-1)) then
+      newres = .true.
+    else
+      do ia2 = rfirst, i-1
+        if (atomname(ia2) .eq. atomname(i)) then
+          newres = .true.
+          exit
+        endif
+      enddo
+    endif
+    if (newres) then
+      nres = nres + 1
+      rfirst = i
+      pdbseq(nres) = class(i)
+      maxpdbseq = max(maxpdbseq, class(i))
+    endif
+    class(i) = nres
   enddo
+  maxres = nres
+
   if (maxres .lt. 1) then
     call PrtErr(iOutFile,'No residue numbers were read from the pdb file.')
     call quick_exit(iOutFile,1)
   endif
+  write(ioutfile,'(" MFCC numbered ",i0," residues from ",i0," atoms")') nres, number
 
   ! Charge overrides, if MFCCCHG was given. Read here because maxres is now
   ! known, so a residue number outside the structure can be rejected rather
@@ -214,10 +300,10 @@ subroutine mfcc(natomsaved)
     write(ioutfile,'(" MFCC read ",i0," charge override(s) from ",a)') &
           mfcc_chg_n, trim(mfccChgFileName)
     do ichg = 1, mfcc_chg_n
-      if (mfcc_chg_seq(ichg) .lt. 1 .or. mfcc_chg_seq(ichg) .gt. maxres) then
+      if (mfcc_chg_seq(ichg) .lt. 1 .or. mfcc_chg_seq(ichg) .gt. maxpdbseq) then
         call PrtErr(iOutFile,'A charge override names a residue number that is not in the pdb.')
-        write(ioutfile,'("   ",a3,1x,i0,1x,i0,"   (pdb residue numbers run 1 ..",i0,")")') &
-              mfcc_chg_name(ichg), mfcc_chg_seq(ichg), mfcc_chg_val(ichg), maxres
+        write(ioutfile,'("   ",a4,1x,i0,1x,i0,"   (pdb residue numbers run 1 ..",i0,")")') &
+              mfcc_chg_name(ichg), mfcc_chg_seq(ichg), mfcc_chg_val(ichg), maxpdbseq
         call quick_exit(iOutFile,1)
       endif
     enddo
@@ -227,23 +313,29 @@ subroutine mfcc(natomsaved)
   pepidx = 0
   xresof = 0
 
-  ! Mark which residue numbers are present and whether each is a peptide
-  ! residue. Classification is by residue name; see quick_mfcc_species_module
-  ! for why it cannot be done by looking for backbone atom names.
+  ! Whether each residue is a peptide residue. Classification is by residue
+  ! name; see quick_mfcc_species_module for why it cannot be done by looking
+  ! for backbone atom names.
+  !
+  ! One pass over the atoms, because the residues are contiguous blocks by
+  ! construction. This used to scan all the atoms once per residue number to
+  ! find the residue's first atom, which is 14112 x 76660 comparisons on this
+  ! system before anything is computed.
+  allocate(pepseq(maxres), pepname(maxres))
+  pepseq = 0
+  pepname = '    '
   npep = 0
   nxtra = 0
-  do ires2 = 1, maxres
-    j = 0
-    do i = 1, number
-      if (class(i).eq.ires2) then
-        j = i
-        exit
-      endif
-    enddo
-    if (j .eq. 0) cycle                      ! residue number not used
-    if (mfcc_is_amino_acid(residue(j))) then
+  do i = 1, number
+    ires2 = class(i)
+    if (i .gt. 1) then
+      if (class(i-1) .eq. ires2) cycle       ! not this residue's first atom
+    endif
+    if (mfcc_is_amino_acid(residue(i))) then
       npep = npep + 1
       pepidx(ires2) = npep
+      pepseq(npep) = pdbseq(ires2)
+      pepname(npep) = residue(i)
     else
       nxtra = nxtra + 1
       xresof(ires2) = nxtra
@@ -274,7 +366,7 @@ subroutine mfcc(natomsaved)
       if (xfirst(kx) .eq. 0) xfirst(kx) = i
       xlast(kx) = i
       xname(kx) = residue(i)
-      xseq(kx) = class(i)        ! still the pdb resSeq; renumbered below
+      xseq(kx) = pdbseq(class(i))   ! the pdb resSeq, for reporting and overrides
     endif
   enddo
 
@@ -288,7 +380,7 @@ subroutine mfcc(natomsaved)
       call PrtErr(iOutFile,'Peptide and non-peptide atoms are interleaved in this pdb. &
             &MFCC cuts fragments as contiguous atom ranges, so the chain must be one &
             &unbroken block of atoms.')
-      write(ioutfile,'(" First offending atom: ",i8,"  residue ",a3)') i, residue(i)
+      write(ioutfile,'(" First offending atom: ",i8,"  residue ",a4)') i, residue(i)
       call quick_exit(iOutFile,1)
     endif
   enddo
@@ -309,6 +401,7 @@ subroutine mfcc(natomsaved)
   nsolv = 0
   nion = 0
   nlig = 0
+  nlip = 0
   do kx = 1, nxtra
     nat_x = xlast(kx)-xfirst(kx)+1
     select case (mfcc_species_kind(xname(kx), nat_x))
@@ -316,6 +409,8 @@ subroutine mfcc(natomsaved)
       nsolv = nsolv + 1
     case (2)
       nion = nion + 1
+    case (4)
+      nlip = nlip + 1
     case default
       nlig = nlig + 1
     end select
@@ -326,6 +421,7 @@ subroutine mfcc(natomsaved)
         npep, pep_first, pep_last
   write(ioutfile,'("   solvent molecules  :",i7)') nsolv
   write(ioutfile,'("   monatomic ions     :",i7)') nion
+  write(ioutfile,'("   lipids and sterols :",i7)') nlip
   write(ioutfile,'("   other molecules    :",i7)') nlig
 
  write(ioutfile,*) 'Number of MFCC fragments', ' is ', npmfcc
@@ -446,6 +542,59 @@ subroutine mfcc(natomsaved)
 
 ! write(*,*) "Identified C, N, CA"
 
+  ! Every fragment and cap below indexes these three arrays by residue number,
+  ! which only lines up if each residue contributed exactly one of each. A
+  ! residue missing a backbone atom -- an ACE or NME terminal group, or a
+  ! truncated residue -- shifts every later index in that one array, and the
+  ! fragments after it are then built from the wrong atoms with nothing to
+  ! show for it. Checking the three counts is cheaper than the fragments.
+  if (j1-1 .ne. npmfcc .or. j2-1 .ne. npmfcc .or. j3-1 .ne. npmfcc) then
+    call PrtErr(iOutFile,'MFCC needs one N, one CA and one C backbone atom in every &
+          &peptide residue, and this pdb does not have them.')
+    write(ioutfile,'(" Peptide residues: ",i7)') npmfcc
+    write(ioutfile,'(" Backbone N found: ",i7,"   CA found: ",i7,"   C found: ",i7)') &
+          j2-1, j3-1, j1-1
+    call quick_exit(iOutFile,1)
+  endif
+
+  ! Chain breaks.
+  !
+  ! The fragment and cap loops below walk the residues as a single chain,
+  ! joining residue k to k+1 through what they take to be a peptide bond. A
+  ! structure with several chains, or with residues missing from a disordered
+  ! loop, has no bond at those joins. Nothing in the index arithmetic notices:
+  ! the cap built across a join is two distant half-residues of different
+  ! chains, and its capping hydrogens are placed along vectors that mean
+  ! nothing. Find the joins here, by the one test that settles it, and let the
+  ! loops treat each side as a chain end.
+  allocate(brkres(max(npmfcc,1)))
+  brkres = .false.
+  nbrk = 0
+  do k = 1, npmfcc-1
+    rcn = dsqrt((coord(1,mselectC(k))-coord(1,mselectN(k+1)))**2 &
+              + (coord(2,mselectC(k))-coord(2,mselectN(k+1)))**2 &
+              + (coord(3,mselectC(k))-coord(3,mselectN(k+1)))**2)
+    if (rcn .gt. PEPTIDE_CN_MAX) then
+      brkres(k) = .true.
+      nbrk = nbrk + 1
+    endif
+  enddo
+
+  if (nbrk .gt. 0) then
+    write(ioutfile,'(" MFCC found ",i0," chain break(s) in the peptide")') nbrk
+    do k = 1, npmfcc-1
+      if (.not.brkres(k)) cycle
+      rcn = dsqrt((coord(1,mselectC(k))-coord(1,mselectN(k+1)))**2 &
+                + (coord(2,mselectC(k))-coord(2,mselectN(k+1)))**2 &
+                + (coord(3,mselectC(k))-coord(3,mselectN(k+1)))**2)
+      write(ioutfile,'("   after residue ",i6," (",a4,i6,") to ",a4,i6, &
+            &": C..N is ",f8.3," Angstrom")') &
+            k, pepname(k), pepseq(k), pepname(k+1), pepseq(k+1), rcn
+    enddo
+  else
+    write(ioutfile,*) 'MFCC found no chain breaks in the peptide'
+  endif
+
 ! Start assigning coordinates to MFCC fragments
 
  write(ioutfile,*) 'Second C and CA atoms are:', mselectC(2), &
@@ -468,8 +617,8 @@ subroutine mfcc(natomsaved)
   ! same arithmetic as before for files with nothing in front of the chain.
   do kk=pep_first,mm-1
  write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-      mfccatomxiao(kk-pep_first+1,1)=mfcc_element(atomname(kk))
+      atomelem(kk),(coord(j,kk),j=1,3)
+      mfccatomxiao(kk-pep_first+1,1)=atomelem(kk)
       do j=1,3
         mfcccord(j,kk-pep_first+1,1)=coord(j,kk)
       enddo
@@ -550,8 +699,8 @@ subroutine mfcc(natomsaved)
 
     do kk=mmm,nn-1
       write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-      mfccatomxiao(kk-mmm+2,k)=mfcc_element(atomname(kk))
+      atomelem(kk),(coord(j,kk),j=1,3)
+      mfccatomxiao(kk-mmm+2,k)=atomelem(kk)
       do j=1,3
         mfcccord(j,kk-mmm+2,k)=coord(j,kk)
       enddo
@@ -602,9 +751,9 @@ subroutine mfcc(natomsaved)
 
    do kk=mm,nn-1
       write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
+      atomelem(kk),(coord(j,kk),j=1,3)
 
-      mfccatomxiao(kk-mm+2,k)=mfcc_element(atomname(kk))
+      mfccatomxiao(kk-mm+2,k)=atomelem(kk)
       do j=1,3
         mfcccord(j,kk-mm+2,k)=coord(j,kk)
       enddo
@@ -668,9 +817,9 @@ subroutine mfcc(natomsaved)
 
   do kk=mmm,pep_last
     write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-     mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
+     atomelem(kk),(coord(j,kk),j=1,3)
 
-     mfccatomxiao(kk-mmm+2,npmfcc)=mfcc_element(atomname(kk))
+     mfccatomxiao(kk-mmm+2,npmfcc)=atomelem(kk)
      do j=1,3
        mfcccord(j,kk-mmm+2,npmfcc)=coord(j,kk)
      enddo
@@ -708,9 +857,9 @@ subroutine mfcc(natomsaved)
 
    do kk=mm,pep_last
     write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-     mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
+     atomelem(kk),(coord(j,kk),j=1,3)
 
-    mfccatomxiao(kk-mm+2,npmfcc)=mfcc_element(atomname(kk))
+    mfccatomxiao(kk-mm+2,npmfcc)=atomelem(kk)
     do j=1,3
       mfcccord(j,kk-mm+2,npmfcc)=coord(j,kk)
     enddo
@@ -766,8 +915,8 @@ subroutine mfcc(natomsaved)
 
    do kk=mmm,nn-1
     write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-    mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-    mfccatomxiaocap(kk-mmm+2,k)=mfcc_element(atomname(kk))
+    atomelem(kk),(coord(j,kk),j=1,3)
+    mfccatomxiaocap(kk-mmm+2,k)=atomelem(kk)
     do j=1,3
       mfcccordcap(j,kk-mmm+2,k)=coord(j,kk)
     enddo
@@ -814,8 +963,8 @@ subroutine mfcc(natomsaved)
 
      do kk=mm,nn-1
        write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-       mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-       mfccatomxiaocap(kk-mm+2,k)=mfcc_element(atomname(kk))
+       atomelem(kk),(coord(j,kk),j=1,3)
+       mfccatomxiaocap(kk-mm+2,k)=atomelem(kk)
        do j=1,3
          mfcccordcap(j,kk-mm+2,k)=coord(j,kk)
        enddo
@@ -858,14 +1007,8 @@ subroutine mfcc(natomsaved)
     ! A user-supplied charge replaces whatever the name-based table said, and
     ! settles the unknown case outright: that is the whole point of the file.
     if (quick_method%mfccchg) then
-      call mfcc_chg_lookup(xseq(kx), xname(kx), chgovr, ovrfound, ovrbad, ovrname)
+      call mfcc_chg_lookup(xseq(kx), xname(kx), chgovr, ovrfound)
       if (ovrfound) then
-        if (ovrbad) then
-          call PrtErr(iOutFile,'A charge override names the wrong residue for that number.')
-          write(ioutfile,'("   the file says residue ",i0," is ",a3,", the pdb says it is ",a3)') &
-                xseq(kx), ovrname, xname(kx)
-          call quick_exit(iOutFile,1)
-        endif
         mfcccharge(k) = chgovr
         chgunknown = .false.
       endif
@@ -873,7 +1016,7 @@ subroutine mfcc(natomsaved)
     if (chgunknown) nunk = nunk + 1
 
     do kk = xfirst(kx), xlast(kx)
-      mfccatomxiao(kk-xfirst(kx)+1,k) = mfcc_element(atomname(kk))
+      mfccatomxiao(kk-xfirst(kx)+1,k) = atomelem(kk)
       do j = 1, 3
         mfcccord(j,kk-xfirst(kx)+1,k) = coord(j,kk)
       enddo
@@ -947,10 +1090,10 @@ subroutine mfcc(natomsaved)
         ! Silent for anything the user gave a charge for; mfcccharge already
         ! holds it and there is nothing left to warn about.
         if (quick_method%mfccchg) then
-          call mfcc_chg_lookup(xseq(kx), xname(kx), chgovr, ovrfound, ovrbad, ovrname)
+          call mfcc_chg_lookup(xseq(kx), xname(kx), chgovr, ovrfound)
           if (ovrfound) cycle
         endif
-        write(ioutfile,'("|            ",a3,"  (",i6," atoms)")') xname(kx), nat_x
+        write(ioutfile,'("|            ",a4,"  (",i6," atoms)")') xname(kx), nat_x
       endif
     enddo
     write(ioutfile,'(a)')
@@ -1040,7 +1183,7 @@ subroutine mfcc(natomsaved)
   block
     integer, allocatable :: atomchg(:)
     integer :: ires, nh, irep, nsc, ia
-    character(len=3) :: rnm
+    character(len=4) :: rnm
     character(len=2), external :: mfcc_element
     double precision :: dd
     ! Generous X-H covalent cutoff: the longest is about 1.09 A (C-H) and the
@@ -1059,12 +1202,12 @@ subroutine mfcc(natomsaved)
       irep = 0
       do i = 1, number
         if (class(i).ne.ires) cycle
-        if (mfcc_element(atomname(i)).ne.'N ') cycle
+        if (atomelem(i).ne.'N ') cycle
         if (atomname(i).eq.' N  ') cycle          ! backbone amide
         nsc = nsc + 1
         if (irep.eq.0) irep = i
         do j = 1, number
-          if (mfcc_element(atomname(j)).ne.'H ') cycle
+          if (atomelem(j).ne.'H ') cycle
           dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                    + (coord(3,i)-coord(3,j))**2)
           if (dd.le.HB) nh = nh + 1
@@ -1075,11 +1218,14 @@ subroutine mfcc(natomsaved)
         ! AMBER writes the protonation state into the residue name, so the
         ! charged and neutral forms have different names and both have to be
         ! listed. LYN is neutral lysine, HID and HIE the two neutral histidine
-        ! tautomers, HIP the protonated one. The hydrogen count still decides,
-        ! so a name that disagrees with the geometry loses to the geometry.
+        ! tautomers, HIP the protonated one. CHARMM spells the same three
+        ! HSD, HSE and HSP, so those are listed too. The hydrogen count still
+        ! decides, so a name that disagrees with the geometry loses to the
+        ! geometry -- the names here only decide which residues get examined.
         if ((rnm.eq.'LYS'.or.rnm.eq.'LYN') .and. nh.ge.3) atomchg(irep) = 1
         if ((rnm.eq.'ARG'.or.rnm.eq.'ARN') .and. nh.ge.5) atomchg(irep) = 1
-        if ((rnm.eq.'HIS'.or.rnm.eq.'HIP'.or.rnm.eq.'HID'.or.rnm.eq.'HIE') &
+        if ((rnm.eq.'HIS'.or.rnm.eq.'HIP'.or.rnm.eq.'HID'.or.rnm.eq.'HIE' &
+             .or.rnm.eq.'HSD'.or.rnm.eq.'HSE'.or.rnm.eq.'HSP') &
              .and. nh.ge.2) atomchg(irep) = 1
       endif
 
@@ -1092,11 +1238,11 @@ subroutine mfcc(natomsaved)
         irep = 0
         do i = 1, number
           if (class(i).ne.ires) cycle
-          if (mfcc_element(atomname(i)).ne.'O ') cycle
+          if (atomelem(i).ne.'O ') cycle
           if (atomname(i).eq.' O  ' .or. trim(adjustl(atomname(i))).eq.'OXT') cycle
           if (irep.eq.0) irep = i
           do j = 1, number
-            if (mfcc_element(atomname(j)).ne.'H ') cycle
+            if (atomelem(j).ne.'H ') cycle
             dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                      + (coord(3,i)-coord(3,j))**2)
             if (dd.le.HB) nh = nh + 1
@@ -1116,7 +1262,7 @@ subroutine mfcc(natomsaved)
       if (class(i).ne.1 .or. atomname(i).ne.' N  ') cycle
       irep = i
       do j = 1, number
-        if (mfcc_element(atomname(j)).ne.'H ') cycle
+        if (atomelem(j).ne.'H ') cycle
         dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                  + (coord(3,i)-coord(3,j))**2)
         if (dd.le.HB) nterm_h = nterm_h + 1
@@ -1130,7 +1276,7 @@ subroutine mfcc(natomsaved)
       if (trim(adjustl(atomname(i))).ne.'OXT') cycle
       nh = 0
       do j = 1, number
-        if (mfcc_element(atomname(j)).ne.'H ') cycle
+        if (atomelem(j).ne.'H ') cycle
         dd = dsqrt((coord(1,i)-coord(1,j))**2 + (coord(2,i)-coord(2,j))**2 &
                  + (coord(3,i)-coord(3,j))**2)
         if (dd.le.HB) nh = nh + 1
@@ -1156,7 +1302,17 @@ subroutine mfcc(natomsaved)
     nchgapp = 0
     if (quick_method%mfccchg) then
       do ichg = 1, mfcc_chg_n
-        ip = pepidx(mfcc_chg_seq(ichg))
+        ! The pdb number aliases across segments, so the name has to take part
+        ! in the match rather than only be checked afterwards: '7LD 501' and a
+        ! chloride also numbered 501 are different residues.
+        ip = 0
+        do ia2 = 1, npep
+          if (pepseq(ia2) .eq. mfcc_chg_seq(ichg) .and. &
+              pepname(ia2) .eq. mfcc_chg_name(ichg)) then
+            ip = ia2
+            exit
+          endif
+        enddo
         if (ip .le. 0) cycle                     ! not a peptide residue
         ifirst = 0
         do i = 1, number
@@ -1165,14 +1321,7 @@ subroutine mfcc(natomsaved)
           atomchg(i) = 0
         enddo
         if (ifirst .eq. 0) cycle
-        ! The name is checked against the structure, not trusted, so a typo in
-        ! the number cannot quietly charge a different residue.
-        if (mfcc_chg_name(ichg) .ne. adjustl(residue(ifirst))) then
-          call PrtErr(iOutFile,'A charge override names the wrong residue for that number.')
-          write(ioutfile,'("   the file says residue ",i0," is ",a3,", the pdb says it is ",a3)') &
-                mfcc_chg_seq(ichg), mfcc_chg_name(ichg), adjustl(residue(ifirst))
-          call quick_exit(iOutFile,1)
-        endif
+        ! The name took part in the match above, so it agrees by construction.
         atomchg(ifirst) = mfcc_chg_val(ichg)
         mfcc_chg_used(ichg) = .true.
         nchgapp = nchgapp + 1
@@ -1192,14 +1341,14 @@ subroutine mfcc(natomsaved)
         do ires = 1, npmfcc
           if (ifirst .ge. matomstart(ires) .and. ifirst .le. matomfinal(ires)) then
             nhit = nhit + 1
-            write(ioutfile,'("   residue ",i0," (",a3,") charge ",i0," -> fragment ",i0)') &
+            write(ioutfile,'("   residue ",i0," (",a4,") charge ",i0," -> fragment ",i0)') &
                   mfcc_chg_seq(ichg), adjustl(residue(ifirst)), mfcc_chg_val(ichg), ires
           endif
         enddo
         do ires = 1, nmfcccap
           if (ifirst .ge. matomstartcap(ires) .and. ifirst .le. matomfinalcap(ires)) then
             nhit = nhit + 1
-            write(ioutfile,'("   residue ",i0," (",a3,") charge ",i0," -> cap ",i0)') &
+            write(ioutfile,'("   residue ",i0," (",a4,") charge ",i0," -> cap ",i0)') &
                   mfcc_chg_seq(ichg), adjustl(residue(ifirst)), mfcc_chg_val(ichg), ires
           endif
         enddo
@@ -1239,7 +1388,7 @@ subroutine mfcc(natomsaved)
       do ichg = 1, mfcc_chg_n
         if (.not.mfcc_chg_used(ichg)) then
           call PrtErr(iOutFile,'A charge override matched no residue in the structure.')
-          write(ioutfile,'("   ",a3,1x,i0,1x,i0)') mfcc_chg_name(ichg), &
+          write(ioutfile,'("   ",a4,1x,i0,1x,i0)') mfcc_chg_name(ichg), &
                 mfcc_chg_seq(ichg), mfcc_chg_val(ichg)
           call quick_exit(iOutFile,1)
         endif
@@ -1372,9 +1521,9 @@ subroutine mfcc(natomsaved)
 
   do kk=mm,nnn-1
      write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-     mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-     mfccatomxiaocon(kk-mm+2,kxiao)=mfcc_element(atomname(kk))
-     mfccatomxiaoconi(kk-mm+2,kxiao)=mfcc_element(atomname(kk))
+     atomelem(kk),(coord(j,kk),j=1,3)
+     mfccatomxiaocon(kk-mm+2,kxiao)=atomelem(kk)
+     mfccatomxiaoconi(kk-mm+2,kxiao)=atomelem(kk)
 
      do j=1,3
        mfcccordcon(j,kk-mm+2,kxiao)=coord(j,kk)
@@ -1440,9 +1589,9 @@ subroutine mfcc(natomsaved)
 
     do kk=mmm,nnn-1
       write(ioutfile,'(4x,A2,6x,F10.4,3x,F10.4,3x,F10.4)') &
-      mfcc_element(atomname(kk)),(coord(j,kk),j=1,3)
-      mfccatomxiaocon2(kk-mmm+2,kxiao)=mfcc_element(atomname(kk))
-      mfccatomxiaoconj(kk-mmm+2,kxiao)=mfcc_element(atomname(kk))
+      atomelem(kk),(coord(j,kk),j=1,3)
+      mfccatomxiaocon2(kk-mmm+2,kxiao)=atomelem(kk)
+      mfccatomxiaoconj(kk-mmm+2,kxiao)=atomelem(kk)
 
       do j=1,3
         mfcccordcon2(j,kk-mmm+2,kxiao)=coord(j,kk)
@@ -1550,6 +1699,9 @@ subroutine mfcc(natomsaved)
            close(iMfccRptXyzFile)
            write(ioutfile,'(" MFCC RPT: ",i6," standalone fragments collapse to ",i0, &
                  &" solved sub-molecule(s)")') nmfccextra,mfcc_rpt_nrep+count(mfcc_rpt_repof .eq. 0)
+           if (mfcc_rpt_nskip .gt. 0) &
+              write(ioutfile,'("           ",i6," of them were over ",i0, &
+                    &" atoms and were not tested for reuse")') mfcc_rpt_nskip,MFCC_RPT_MAXAT
            write(ioutfile,*) "MFCC wrote the collapsed geometries to ", trim(mfccRptXyzFileName)
         endif
      endif
@@ -1567,21 +1719,23 @@ end subroutine mfcc
 ! collapse = .false. writes every fragment, which is the original dump. !
 ! collapse = .true. writes only the sub-molecules that get their own    !
 ! SCF: all the peptide fragments and caps, one frame per repeated        !
-! species, and any standalone fragment that matched no representative    !
-! and is therefore solved individually. A representative's frame says    !
-! how many copies it stands for, so the file explains itself.            !
+! species, and any standalone fragment that matched no representative,   !
+! or was too large to be tested for one, and is therefore solved          !
+! individually. A representative's frame says how many copies it stands   !
+! for, so the file explains itself.                                       !
 !_______________________________________________________________________!
 subroutine mfcc_write_frag_xyz(iunit,collapse,xname)
    use quick_mfcc_module
    use quick_mfcc_repeat_module, only: mfcc_rpt_repof, mfcc_rpt_ncopies, &
-                                       mfcc_rpt_nrep, mfcc_rpt_rmsdrep, mfcc_rpt_done
+                                       mfcc_rpt_nrep, mfcc_rpt_rmsdrep, mfcc_rpt_done, &
+                                       MFCC_RPT_MAXAT
    implicit none
 
    integer, intent(in) :: iunit
    logical, intent(in) :: collapse
    ! The residue name of each standalone fragment. A local of mfcc(), which is
    ! the only caller, so it is passed rather than promoted to module state.
-   character(len=3), intent(in) :: xname(*)
+   character(len=4), intent(in) :: xname(*)
 
    integer :: k, i, kx, ir, nkept
 
@@ -1609,24 +1763,28 @@ subroutine mfcc_write_frag_xyz(iunit,collapse,xname)
 
       write(iunit,'(i8)') mfccatom(k)
       if (.not.collapse) then
-         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a3," | atoms ",i0, &
+         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a4," | atoms ",i0, &
                &" | charge ",i0)') kx,nmfccextra,xname(kx),mfccatom(k),mfcccharge(k)
       else if (mfcc_rpt_repof(kx) .lt. 0) then
          ir = -mfcc_rpt_repof(kx)
          ! ncopies counts the representative itself, so 1 means nothing was
          ! folded into it and there is no superposition rmsd to report.
          if (mfcc_rpt_ncopies(ir) .gt. 1) then
-            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a3," | atoms ",i0, &
+            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a4," | atoms ",i0, &
                   &" | charge ",i0," | solved once for ",i0," copies | worst rmsd ",es9.2," A")') &
                   ir,mfcc_rpt_nrep,xname(kx),mfccatom(k),mfcccharge(k), &
                   mfcc_rpt_ncopies(ir),mfcc_rpt_rmsdrep(ir)
          else
-            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a3," | atoms ",i0, &
+            write(iunit,'("mfcc standalone rep ",i0,"/",i0," | ",a4," | atoms ",i0, &
                   &" | charge ",i0," | only copy, nothing reused from it")') &
                   ir,mfcc_rpt_nrep,xname(kx),mfccatom(k),mfcccharge(k)
          endif
+      else if (mfccatom(k) .gt. MFCC_RPT_MAXAT) then
+         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a4," | atoms ",i0, &
+               &" | charge ",i0," | too large to be a repeat candidate, solved on its own")') &
+               kx,nmfccextra,xname(kx),mfccatom(k),mfcccharge(k)
       else
-         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a3," | atoms ",i0, &
+         write(iunit,'("mfcc standalone ",i0,"/",i0," | ",a4," | atoms ",i0, &
                &" | charge ",i0," | matched no representative, solved on its own")') &
                kx,nmfccextra,xname(kx),mfccatom(k),mfcccharge(k)
       endif
@@ -1918,12 +2076,20 @@ end
 !                                                                       !
 ! A pdb right justifies the element symbol in columns 13-14, which is    !
 ! why characters 1-2 of this field usually give it directly. But a name  !
-! needing all four characters starts in column 13 instead, and in a      !
-! protein those are always hydrogens: HD11, HG12, HH21, HB13 and so on.  !
-! Taking characters 1-2 there returns 'HD', 'HG' or 'HH', which are not  !
-! elements, and the fragment then carries a bogus atom type. A glycine   !
-! only system never exposes this, since glycine has no branched side     !
-! chain and so no four character hydrogen name.                          !
+! needing all four characters starts in column 13 instead, and taking    !
+! characters 1-2 there picks up part of the name as part of the symbol.  !
+! In a protein those names are the branched hydrogens HD11, HG12, HH21,  !
+! HB13, which came back as 'HD', 'HG' and 'HH'; in a membrane they are   !
+! also the acyl chain carbons C210 and C310, which came back as 'C2' and !
+! 'C3'. None of those are elements, so the fragment either carried a     !
+! bogus atom type or failed outright. A glycine only system never        !
+! exposes this: glycine has no branched side chain, so no name in it     !
+! ever reaches four characters.                                          !
+!                                                                       !
+! Since the symbol is right justified in 13-14, a two letter element has !
+! at most two characters left for the rest of the name and can never     !
+! fill the field, so a four character name always belongs to a one       !
+! letter element and its first character is the symbol.                  !
 !                                                                       !
 ! The older style that puts the branch digit first (1HB, 2HG1) is        !
 ! handled too: a leading digit only ever appears on a hydrogen.          !
@@ -1938,8 +2104,17 @@ function mfcc_element(nm) result(el)
   nmt = adjustl(nm)
   if (nmt(1:1).ge.'0' .and. nmt(1:1).le.'9') then
      el = 'H '
-  else if (len_trim(nmt).eq.4 .and. nmt(1:1).eq.'H') then
-     el = 'H '
+  else if (len_trim(nmt).eq.4) then
+     ! A name that fills all four columns starts in column 13, so the two
+     ! character window used below would take a digit with it. In a pdb only a
+     ! one letter element has a name this long -- the symbol is right-justified
+     ! in columns 13:14, so a two letter element leaves at most two characters
+     ! for the rest of the name -- which makes the first character the element.
+     ! This used to be restricted to names beginning with H, which covered the
+     ! methyl and amide hydrogens (HG11, HE21) but not the lipid acyl chains:
+     ! C210 and C310 came back as the symbols C2 and C3, so every phospholipid
+     ! failed with an unrecognised element.
+     el = nmt(1:1)//' '
   else
      el = adjustl(nm(1:2))
   endif
