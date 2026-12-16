@@ -340,12 +340,17 @@ contains
 
       mfcc_chg_n = nline
 
-      ! Two entries for one residue number would make the result depend on the
-      ! order they happen to be scanned in.
+      ! Two entries for the same residue would make the result depend on the
+      ! order they happen to be scanned in. The same number under two different
+      ! names is not a duplicate, though: a pdb that restarts its numbering per
+      ! segment can hold a ligand and an ion that share a number, and naming
+      ! both is the only way to charge both.
       do k = 1, mfcc_chg_n
          do j = k+1, mfcc_chg_n
-            if (mfcc_chg_seq(j) .eq. mfcc_chg_seq(k)) then
-               write(io,'(" Residue ",i0," is listed twice in ",a)') mfcc_chg_seq(k), trim(fname)
+            if (mfcc_chg_seq(j) .eq. mfcc_chg_seq(k) .and. &
+                mfcc_chg_name(j) .eq. mfcc_chg_name(k)) then
+               write(io,'(" Residue ",a,1x,i0," is listed twice in ",a)') &
+                     trim(mfcc_chg_name(k)), mfcc_chg_seq(k), trim(fname)
                ierr = 49
                return
             endif
@@ -364,25 +369,30 @@ contains
    !--------------------------------------------------------------------!
    ! mfcc_chg_lookup                                                    !
    !                                                                    !
-   ! Is there an override for this residue? Matching is by residue       !
-   ! number; the name is then compared as a check on the user, and a     !
-   ! mismatch is reported through nameref so the caller can refuse to    !
-   ! run rather than silently charge the wrong residue.                  !
+   ! Is there an override for this residue? Matching is on the residue    !
+   ! name and number together, because the number alone is not an         !
+   ! identity: a pdb that restarts numbering per segment can carry a       !
+   ! ligand and a chloride both numbered 501.                             !
+   !                                                                     !
+   ! There is deliberately no check that a number carrying a different    !
+   ! name is a user error. It cannot be told apart from a number          !
+   ! legitimately shared by two residues, and treating it as an error     !
+   ! aborted a run whose override was perfectly well formed -- the        !
+   ! chloride sharing 501 with the ligand tripped it. A name that matches !
+   ! nothing is caught instead by the unused-entry check in mfcc_start,   !
+   ! which is unambiguous: every entry must have applied to some residue. !
    !--------------------------------------------------------------------!
-   subroutine mfcc_chg_lookup(iseq, resnm, chg, found, mismatch, nameref)
+   subroutine mfcc_chg_lookup(iseq, resnm, chg, found)
       implicit none
       integer, intent(in) :: iseq
       character(len=*), intent(in) :: resnm
       integer, intent(out) :: chg
-      logical, intent(out) :: found, mismatch
-      character(len=4), intent(out) :: nameref
+      logical, intent(out) :: found
       integer :: k
       character(len=4) :: r
 
       chg = 0
       found = .false.
-      mismatch = .false.
-      nameref = '    '
       if (mfcc_chg_n .le. 0) return
 
       r = adjustl(resnm)
@@ -390,11 +400,10 @@ contains
 
       do k = 1, mfcc_chg_n
          if (mfcc_chg_seq(k) .ne. iseq) cycle
+         if (mfcc_chg_name(k) .ne. r) cycle
          found = .true.
-         nameref = mfcc_chg_name(k)
          chg = mfcc_chg_val(k)
          mfcc_chg_used(k) = .true.
-         if (mfcc_chg_name(k) .ne. r) mismatch = .true.
          return
       enddo
 
