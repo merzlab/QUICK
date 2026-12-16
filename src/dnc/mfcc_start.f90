@@ -70,6 +70,18 @@ subroutine mfcc(natomsaved)
    ! distorted or modestly refined structure while staying far below any
    ! non-bonded S..S contact, which does not come within 3 Angstrom.
    double precision, parameter :: SS_MAX = 2.5d0
+   ! Chain breaks. brkres(k) is true when peptide residues k and k+1 are not
+   ! joined by a peptide bond: a different chain, or a gap where residues are
+   ! missing from a disordered loop.
+   logical, allocatable :: brkres(:)
+   integer :: nbrk
+   double precision :: rcn
+   ! A peptide C-N bond is 1.32-1.34 Angstrom. 2.0 leaves room for a distorted
+   ! or modestly refined structure while staying far below the separation of
+   ! two residues that are merely adjacent in the file: the nearest non-bonded
+   ! C..N contact in a folded protein does not come within 2.5 Angstrom, and
+   ! across a true chain break the two atoms are usually tens of Angstrom apart.
+   double precision, parameter :: PEPTIDE_CN_MAX = 2.0d0
    logical :: ovrfound
    integer :: maxres, ires2, npep, nxtra, pep_first, pep_last
    integer, allocatable :: natres(:)
@@ -529,6 +541,59 @@ subroutine mfcc(natomsaved)
   enddo
 
 ! write(*,*) "Identified C, N, CA"
+
+  ! Every fragment and cap below indexes these three arrays by residue number,
+  ! which only lines up if each residue contributed exactly one of each. A
+  ! residue missing a backbone atom -- an ACE or NME terminal group, or a
+  ! truncated residue -- shifts every later index in that one array, and the
+  ! fragments after it are then built from the wrong atoms with nothing to
+  ! show for it. Checking the three counts is cheaper than the fragments.
+  if (j1-1 .ne. npmfcc .or. j2-1 .ne. npmfcc .or. j3-1 .ne. npmfcc) then
+    call PrtErr(iOutFile,'MFCC needs one N, one CA and one C backbone atom in every &
+          &peptide residue, and this pdb does not have them.')
+    write(ioutfile,'(" Peptide residues: ",i7)') npmfcc
+    write(ioutfile,'(" Backbone N found: ",i7,"   CA found: ",i7,"   C found: ",i7)') &
+          j2-1, j3-1, j1-1
+    call quick_exit(iOutFile,1)
+  endif
+
+  ! Chain breaks.
+  !
+  ! The fragment and cap loops below walk the residues as a single chain,
+  ! joining residue k to k+1 through what they take to be a peptide bond. A
+  ! structure with several chains, or with residues missing from a disordered
+  ! loop, has no bond at those joins. Nothing in the index arithmetic notices:
+  ! the cap built across a join is two distant half-residues of different
+  ! chains, and its capping hydrogens are placed along vectors that mean
+  ! nothing. Find the joins here, by the one test that settles it, and let the
+  ! loops treat each side as a chain end.
+  allocate(brkres(max(npmfcc,1)))
+  brkres = .false.
+  nbrk = 0
+  do k = 1, npmfcc-1
+    rcn = dsqrt((coord(1,mselectC(k))-coord(1,mselectN(k+1)))**2 &
+              + (coord(2,mselectC(k))-coord(2,mselectN(k+1)))**2 &
+              + (coord(3,mselectC(k))-coord(3,mselectN(k+1)))**2)
+    if (rcn .gt. PEPTIDE_CN_MAX) then
+      brkres(k) = .true.
+      nbrk = nbrk + 1
+    endif
+  enddo
+
+  if (nbrk .gt. 0) then
+    write(ioutfile,'(" MFCC found ",i0," chain break(s) in the peptide")') nbrk
+    do k = 1, npmfcc-1
+      if (.not.brkres(k)) cycle
+      rcn = dsqrt((coord(1,mselectC(k))-coord(1,mselectN(k+1)))**2 &
+                + (coord(2,mselectC(k))-coord(2,mselectN(k+1)))**2 &
+                + (coord(3,mselectC(k))-coord(3,mselectN(k+1)))**2)
+      write(ioutfile,'("   after residue ",i6," (",a4,i6,") to ",a4,i6, &
+            &": C..N is ",f8.3," Angstrom")') &
+            k, pepname(k), pepseq(k), pepname(k+1), pepseq(k+1), rcn
+    enddo
+  else
+    write(ioutfile,*) 'MFCC found no chain breaks in the peptide'
+  endif
 
 ! Start assigning coordinates to MFCC fragments
 
