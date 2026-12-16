@@ -218,7 +218,11 @@
     ! Not for MFCCFRAG: no fragment SCF was run, so there are no converged
     ! blocks to assemble, and with DNCFRAG this run stops before any SCF needs
     ! a guess at all.
-    if (quick_method%MFCC .and. master) call MFCC_initial_guess
+    ! Not for MFCCDC: that variant needs the divide and conquer subsystems to
+    ! exist first, so its guess is built after inidivcon below instead. Doing
+    ! both would mean assembling the global guess and then overwriting the
+    ! density it produced.
+    if (quick_method%MFCC .and. master .and. .not.quick_method%mfccdc) call MFCC_initial_guess
 
     if (master .and. quick_method%writechk) then
         call chk_init(natom, nbasis)
@@ -254,6 +258,12 @@
     ! if it is div&con method, begin fragmetation step, initial and setup
     ! div&con variables
     if (quick_method%DIVCON .or. quick_method%DCMP2only) call inidivcon(quick_molspec%natom)
+
+    ! The subsystem-local MFCC guess has to come after inidivcon: it writes into
+    ! Pdcsub, which inidivcon allocates, and it needs dcsub/dclogic to know which
+    ! basis functions each subsystem owns. Every rank takes part, because after
+    ! the fermiSCF parallelization each rank holds only its own subsystems.
+    if (quick_method%mfccdc) SAFE_CALL(mfcc_local_guess(ierr))
 
     ! if it is not opt job, begin single point calculation
     if(.not.quick_method%opt)then

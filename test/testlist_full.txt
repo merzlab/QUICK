@@ -194,3 +194,6 @@ ene_gly6_rhf_sto3g_divcon_pairlist      #Glycine hexamer: DnC RHF energy test wi
 ene_c2h5rad_uhf_631gss_divcon_pairlist  #Ethyl radical: DnC UHF energy test with the shell-pair list and pattern screening (PAIRLIST)
 ene_gly6_rhf_sto3g_divcon_cfmm          #Glycine hexamer: DnC RHF energy test with the CFMM far field (stored moments)
 ene_gly6_rhf_sto3g_divcon_cfmmrc        #Glycine hexamer: DnC RHF energy test with the CFMM far field (recomputed moments)
+ene_gly6_rhf_sto3g_mfcc                 #Glycine hexamer: MFCC initial guess, full RHF, no DnC: pins the fragment SCF and guess assembly
+ene_gly6_rhf_sto3g_divcon_mfcc          #Glycine hexamer: MFCC initial guess feeding DnC RHF: baseline for the local MFCC guess (MFCCDC)
+ene_gly6_rhf_sto3g_divcon_mfccdc        #Glycine hexamer: subsystem-local MFCC guess written straight into the DnC densities (MFCCDC)
