@@ -1544,7 +1544,14 @@ subroutine dc_assemble_density(nelec_recovered)
             Kstart2=0
             do jtt2=1,dcsubn(itt)
                Jblockatom=dcsub(itt,jtt2)
-               if(dclogic(itt,jtt,jtt2).eq.0)then
+               ! dclogic is (ndcmax,ndcmax,nfrags): the two subsystem-local atom
+               ! positions first, this rank's fragment slot last. This read was
+               ! left at the old (itt,jtt,jtt2) order when the routine was
+               ! extracted out of fermiSCF, which is neither the right elements
+               ! nor in bounds -- itt runs to np against a first extent of
+               ! ndcmax, and jtt2 runs to dcsubn(itt) against a third extent of
+               ! nfrags. Every other reader already says (jtt,jtt2,ifrag).
+               if(dclogic(jtt,jtt2,ifrag).eq.0)then
                   do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                      quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
                            invdcoverlap(Iblockatom,Jblockatom)* &

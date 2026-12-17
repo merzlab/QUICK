@@ -262,72 +262,54 @@
 !+++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
 !
      subroutine mpi_setup_inidivcon(natomt)
-     use quick_basis_module, only: jshell, nbasis
      use quick_files_module, only: iOutFile
-     use quick_divcon_module, only: DCCore, DCBuffer1, DCBuffer2, DCSub, DCCoren, DCBuffer1n, &
-                                     DCBuffer2n, DCSubn, nBasisDC, nElecDCSub, DCOverlap, &
-                                     DCConnect, kShellS, kShellF, invDCOverlap, np, &
-                                     NNMax, npsaved, mpi_dc_fragn, mpi_dc_frag, mpi_dc_nbasis
-     ! DCLogic deliberately not imported: it is per-rank now and this routine
-     ! runs before it is even allocated. See the note at its old broadcast.
-     use quick_mpi_module, only: master, quick_mpi_error, quick_comm_size, quick_comm, &
-                                  mpi_bcast_int_chunked, mpi_bcast_dp_chunked
+     ! Pared down to what this routine still touches: the fragment work split
+     ! and the three scalars it re-sends. Everything else it used to broadcast
+     ! either moved to the STEP 2/STEP 3 boundary in inidivcon.f90 or is now
+     ! computed on every rank there -- see the note below. DCOverlap,
+     ! invDCOverlap, DCConnect, DCLogic and the DCCore/DCBuffer/DCSub family
+     ! are deliberately OUT of scope here so that a broadcast of them cannot be
+     ! reintroduced by accident.
+     use quick_divcon_module, only: nBasisDC, np, NNMax, npsaved, &
+                                     mpi_dc_fragn, mpi_dc_frag, mpi_dc_nbasis
+     use quick_mpi_module, only: master, quick_mpi_error, quick_comm_size, quick_comm
      use mpi
 
      implicit none
 
     integer natomt,i,k1,k2,j,k,tempinteger,tempinteger2
 
-    call MPI_BCAST(kshells,natomt,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(kshellf,natomt,mpi_integer,0,quick_comm,quick_mpi_error)
-    ! dcconnect exists only with the dense tables (not for pair-list-only
-    ! DnC HF). Chunked (see quick_mpi_module.f90): jshell^2 can exceed
-    ! INT32_MAX for very large systems, and widening the Fortran count alone
-    ! would not help since several MPI libraries' classic Fortran binding
-    ! truncates the count to a 4-byte C int regardless.
-    if (allocated(dcconnect)) call mpi_bcast_int_chunked(dcconnect(1,1), int(jshell,kind=8)*int(jshell,kind=8), &
-          0, quick_comm, quick_mpi_error)
-
+    ! This routine no longer carries the fragment description or the
+    ! per-atom-pair tables. What changed and why:
+    !
+    !   MOVED EARLIER, to the STEP 2/STEP 3 boundary in inidivcon.f90:
+    !     kshells, kshellf, dccore, dcbuffer1, dcbuffer2, dcsub,
+    !     dccoren, dcbuffer1n, dcbuffer2n, dcsubn, nbasisdc, nelecdcsub
+    !   These are STEP 3's inputs. Sending them before STEP 3 instead of after
+    !   it is what lets STEP 3 run on every rank. Same bytes, earlier.
+    !
+    !   NO LONGER SENT AT ALL:
+    !     dcoverlap (natomt^2 int), invdcoverlap (natomt^2 dp),
+    !     dcconnect (jshell^2 int)
+    !   STEP 3 is these three's only producer and every rank now runs it, so
+    !   they are built locally. This is the whole point of the change: they are
+    !   the quadratic terms, and at the scale this code already documents
+    !   (natomt=11608) dcoverlap+invdcoverlap alone are ~1.6 GB per broadcast.
+    !   Recomputing them costs a few local integer passes and one divide per
+    !   atom pair, once per job.
+    !
+    !   NOT SENT, for a different reason:
+    !     dclogic. It is per-rank now, (ndcmax,ndcmax,nfrags), and inidivcon
+    !     allocates and fills it from dcsub/dcsubn/dcbuffer1/dcbuffer1n after
+    !     this routine returns. A broadcast here also ran BEFORE that allocate,
+    !     handing an unallocated allocatable to MPI.
+    !
+    ! np/npsaved/NNmax are re-sent below: they are three integers, and keeping
+    ! them makes this routine safe to call without assuming the caller already
+    ! distributed them.
     call MPI_BCAST(np,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(npsaved,1,mpi_integer,0,quick_comm,quick_mpi_error)
     call MPI_BCAST(NNmax,1,mpi_integer,0,quick_comm,quick_mpi_error)
-
-    ! dccore/dcbuffer1/dcbuffer2/dcsub are allocated (np,natomt) in inidivcon.f90
-    ! -- a fragment's core+buffer region can in principle include any atom in
-    ! the system, so natomt is the exact bound, not a guessed cap. This size
-    ! must match that allocation or ranks beyond master silently receive only
-    ! a truncated prefix of each fragment's atom list.
-    call MPI_BCAST(dccore,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(dccoren,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(dcbuffer1,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(dcbuffer2,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(dcbuffer1n,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(dcbuffer2n,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(dcsub,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(dcsubn,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
-
-    ! dclogic is NOT broadcast. It is now (ndcmax,ndcmax,nfrags) -- a per-rank
-    ! array holding only this rank's own fragments -- and inidivcon.f90 both
-    ! allocates and fills it immediately after this routine returns, from
-    ! dcsub/dcsubn/dcbuffer1/dcbuffer1n, every one of which has just been
-    ! broadcast above. So there is nothing left to distribute, and a broadcast
-    ! would in any case be summing or overwriting one rank's fragments with
-    ! another's.
-    !
-    ! Leaving the call in was the error: it ran HERE, before the allocate in
-    ! inidivcon.f90, so it handed an unallocated allocatable's first element to
-    ! the chunked broadcast. Under the old global (np,ndcmax,ndcmax) shape the
-    ! array was allocated up in the master build section, before this point,
-    ! which is why the ordering never mattered before.
-
-    call MPI_BCAST(nbasisdc,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
-    call MPI_BCAST(nelecdcsub,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
-    ! Chunked (see quick_mpi_module.f90): natomt^2 can exceed INT32_MAX for
-    ! very large systems.
-    call mpi_bcast_dp_chunked(invdcoverlap(1,1), int(natomt,kind=8)*int(natomt,kind=8), &
-          0, quick_comm, quick_mpi_error)
-    call mpi_bcast_int_chunked(dcoverlap(1,1), int(natomt,kind=8)*int(natomt,kind=8), &
-          0, quick_comm, quick_mpi_error)
 
     !-------------------MPI/MASTER ------------------------------------
     ! Distrubute fragment to nodes for calculation

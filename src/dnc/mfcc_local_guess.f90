@@ -58,7 +58,8 @@ subroutine mfcc_local_guess(ierr)
                                  mfccdens, mfccdenscap, mfccdensconi, mfccdensconj, &
                                  mfccdenscon
 #if defined(MPIV)
-   use quick_mpi_module, only: quick_comm_rank
+   use quick_mpi_module, only: quick_comm_rank, quick_comm
+   use mpi
 #endif
    implicit none
 
@@ -71,6 +72,11 @@ subroutine mfcc_local_guess(ierr)
    ! Coverage counters, accumulated by mfcc_add_block_to_dc below. int64
    ! because at protein scale the element count passes 2^31.
    integer(kind=8) :: nelem_total, nelem_placed
+#if defined(MPIV)
+   ! Status for the single coverage reduction, kept separate from the module's
+   ! shared quick_mpi_error.
+   integer :: mpi_err_local
+#endif
 
    if (master) call PrtAct(iOutFile,"Begin subsystem-local MFCC initial guess")
 
@@ -216,11 +222,26 @@ subroutine mfcc_local_guess(ierr)
    !___________________________________________________________________!
    call dc_assemble_density(nelec_recovered)
 
+   ! One reduction, outside every loop, so its execution count cannot depend on
+   ! the data. nelem_total is NOT reduced: every rank walks every MFCC block,
+   ! so it already holds the global total. nelem_placed is what this rank
+   ! actually wrote and has to be combined.
+   !
+   ! The sum counts an element once per RANK that wrote it, because subsystems
+   ! overlap and the overlapping ones can sit on different ranks. It therefore
+   ! exceeds nelem_total on a healthy multi-rank run, and that is correct for
+   ! what it measures: writes performed, not unique elements reached. Reported
+   ! as placements for that reason, with no percentage -- the two numbers are
+   ! in different units.
+#if defined(MPIV)
+   if (bMPI) call MPI_ALLREDUCE(MPI_IN_PLACE, nelem_placed, 1, MPI_INTEGER8, &
+                                MPI_SUM, quick_comm, mpi_err_local)
+#endif
+
    if (master) then
       if (nelem_total .gt. 0) then
-         write(iOutFile,'(" MFCCDC guess: ",i12," of ",i12," block elements covered (",f6.2,"% dropped)")') &
-               nelem_placed, nelem_total, &
-               1.0d2*dble(nelem_total-nelem_placed)/dble(nelem_total)
+         write(iOutFile,'(" MFCCDC guess: ",i12," subsystem placements over ",i12, &
+               &" block elements")') nelem_placed, nelem_total
       endif
       if (nelem_placed .eq. 0) then
          call PrtWrn(iOutFile,'No part of the MFCC guess landed in any subsystem.')
@@ -278,9 +299,12 @@ subroutine mfcc_add_block_to_dc(dens, kblk, gbase, nlen, ioff, sgn)
    integer :: bitt, bifrag, bjtt, bjtt2, bitemp, bjtemp
    integer :: biatom, bjatom, bk1, bk2
    integer :: bia, bja, bifirst, bjfirst, bgend, biloc, bjloc
-   ! Which elements of this block found at least one subsystem. Subsystems
-   ! overlap by construction, so an element can be placed more than once and
-   ! has to be counted once; nlen is a per-fragment basis count, so this is
+   ! Which elements of this block this rank actually wrote into a subsystem.
+   ! Deliberately a record of what the scatter DID, not of what the partition
+   ! says it should have done: a block written to the wrong place shows up here
+   ! as a block that found no home, which is the whole point of the measurement.
+   ! Subsystems overlap, so an element can be written more than once and is
+   ! counted once per rank; nlen is a per-fragment basis count, so the mask is
    ! small and local regardless of system size.
    logical, allocatable :: placed(:,:)
 
@@ -339,6 +363,10 @@ subroutine mfcc_add_block_to_dc(dens, kblk, gbase, nlen, ioff, sgn)
       enddo
    enddo
 
+   ! Counted here, not reduced here. A collective in a routine called once per
+   ! MFCC block would be the only one on this path whose execution count
+   ! depends on the data -- a deadlock waiting for the first rank that skips a
+   ! block. The single reduction sits after the block loops in the host.
    nelem_placed = nelem_placed + count(placed)
    deallocate(placed)
 
