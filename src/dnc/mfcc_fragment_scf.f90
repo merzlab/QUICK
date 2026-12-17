@@ -715,6 +715,15 @@ subroutine mfcc_set_submol(nat,cord,sym,icharge,ierr)
    if (mod(quick_molspec%nelec,2) .ne. 0) then
       call PrtErr(iOutFile,'MFCC sub-molecule has an odd number of electrons even after &
             &applying its formal charge; only closed shell fragments are supported.')
+      ! Say which sub-molecule and what is in it. On a structure with thousands
+      ! of residues the bare message gives the user nothing to act on, and the
+      ! composition is usually enough to see the cause: a fragment cut between
+      ! a heavy atom and its hydrogens, or a formal charge on the wrong group.
+      write(iOutFile,'("   atoms ",i0,", formal charge ",i0,", electrons ",i0)') &
+            nat, icharge, quick_molspec%nelec
+      write(iOutFile,'("   composition:")')
+      write(iOutFile,'(8(2x,a2,f12.6,f12.6,f12.6))') &
+            (sym(i), cord(1,i), cord(2,i), cord(3,i), i = 1, nat)
       ierr = 44
       return
    endif
@@ -1034,6 +1043,10 @@ subroutine mfcc_symbol_to_z(sym,iz,ierr)
    enddo
 
    call PrtErr(iOutFile,'Unrecognised element symbol in an MFCC fragment.')
+   ! Name it. The symbol is derived from the pdb atom name, so a bad one means
+   ! a name this code does not know how to read rather than a real element, and
+   ! without printing it there is nothing to go on.
+   write(iOutFile,'("   symbol read as [",a,"], from the pdb atom name field")') want
    ierr = 44
 
 end subroutine mfcc_symbol_to_z

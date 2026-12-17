@@ -58,6 +58,7 @@ module quick_mfcc_repeat_module
    public :: mfcc_rpt_assign, mfcc_rpt_dealloc
    public :: mfcc_rpt_repof, mfcc_rpt_repslot, mfcc_rpt_ncopies, mfcc_rpt_rotof
    public :: mfcc_rpt_nrep, mfcc_rpt_rmsdmax, mfcc_rpt_rmsdrep, mfcc_rpt_done
+   public :: mfcc_rpt_nskip, MFCC_RPT_MAXAT
 
    integer, allocatable :: mfcc_rpt_repof(:)    ! <0 is a representative (-index),
                                                 ! >0 names one, 0 is neither
@@ -68,6 +69,7 @@ module quick_mfcc_repeat_module
    double precision, allocatable :: mfcc_rpt_rmsdrep(:)    ! worst superposition rmsd per
                                                            ! representative, 0 if it has no copies
    integer :: mfcc_rpt_nrep = 0
+   integer :: mfcc_rpt_nskip = 0               ! fragments too large to be candidates
    double precision :: mfcc_rpt_rmsdmax = 0.0d0
    logical :: mfcc_rpt_done = .false.
 
@@ -82,6 +84,31 @@ module quick_mfcc_repeat_module
    ! still rejecting a genuinely different conformer. Anything that fails the
    ! test is solved on its own, so the tolerance trades speed, never accuracy.
    double precision, parameter :: MFCC_RPT_RMSD_TOL = 1.0d-2
+
+   ! Only fragments of at most this many atoms are considered for reuse at all.
+   !
+   ! Reuse is exact rather than approximate: a standalone fragment carries no
+   ! caps and no neighbours, so two copies that superpose to within the
+   ! tolerance above have, to that accuracy, the same Hamiltonian and the same
+   ! density. What decides whether reuse is worth attempting is therefore not
+   ! accuracy but whether copies ever match, and only a small rigid species
+   ! does. A solvent molecule or an ion arrives from the same rigid model every
+   ! time; a lipid, a sterol or a drug-sized ligand is flexible, so every copy
+   ! in a membrane or a solvated box has its own conformation and matches
+   ! nothing.
+   !
+   ! Without this cap those large fragments are still offered a representative
+   ! slot, and because they never match they take one each: a membrane of 189
+   ! lipids and sterols exhausted all MFCC_RPT_MAXREP slots before the first
+   ! water was reached, leaving 12869 waters and 71 ions to be solved one by
+   ! one. Capping the candidates keeps the slots for the species that actually
+   ! repeat. Anything above the cap is solved on its own, exactly as before,
+   ! so this costs nothing but the reuse that was never going to happen.
+   !
+   ! 16 admits water and every monatomic ion, and with them the other small
+   ! rigid species that fill a box, such as ammonium, methanol or urea, while
+   ! excluding the smallest sterol here (CHL1, 74 atoms) by a wide margin.
+   integer, parameter :: MFCC_RPT_MAXAT = 16
 
    ! Atom ordering normally matches between copies, because they come from the
    ! same pdb written by the same tool. When it does not, the mapping is
@@ -177,11 +204,20 @@ contains
       mfcc_rpt_rmsdrep = 0.0d0
       mfcc_rpt_rotof = 0.0d0
       mfcc_rpt_nrep = 0
+      mfcc_rpt_nskip = 0
       mfcc_rpt_rmsdmax = 0.0d0
 
       do kx = 1, nmfccextra
          k = npmfcc + kx
          nat = mfccatom(k)
+
+         ! Too large to be a candidate: left at repof 0, which is the
+         ! "solved on its own" path, without taking a representative slot.
+         if (nat .gt. MFCC_RPT_MAXAT) then
+            mfcc_rpt_nskip = mfcc_rpt_nskip + 1
+            cycle
+         endif
+
          if (allocated(ztgt)) deallocate(ztgt)
          allocate(ztgt(nat))
          call mfcc_rpt_zlist(nat,mfccatomxiao(1,k),ztgt,ierr)
@@ -234,6 +270,7 @@ contains
       if (allocated(mfcc_rpt_rmsdrep)) deallocate(mfcc_rpt_rmsdrep)
       if (allocated(mfcc_rpt_rotof))   deallocate(mfcc_rpt_rotof)
       mfcc_rpt_nrep = 0
+      mfcc_rpt_nskip = 0
       mfcc_rpt_rmsdmax = 0.0d0
       mfcc_rpt_done = .false.
    end subroutine mfcc_rpt_dealloc

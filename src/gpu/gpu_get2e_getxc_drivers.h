@@ -18,6 +18,26 @@
    !---------------------------------------------------------------------!
    */
 
+#if !defined(OSHELL)
+//-----------------------------------------------
+//  DnC far field (QUICK_CFMM_OVERLAP): start the closed-shell 2-e kernels
+//  and return at once (kernel launches are asynchronous), so the CPU can
+//  compute the multipole far field while the GPU computes the near field.
+//  gpu_get_cshell_eri_ then skips the launch and only waits, downloads and
+//  adds the result (DownloadSum adds into o, so the far field already in o
+//  is kept).
+//-----------------------------------------------
+static bool cshell_eri_launched = false;
+
+extern "C" void gpu_launch_cshell_eri_()
+{
+    PRINTDEBUG("BEGIN TO LAUNCH ERI (CFMM overlap)");
+    upload_sim_to_constant(gpu);
+    get2e(gpu);
+    cshell_eri_launched = true;
+}
+#endif
+
 //-----------------------------------------------
 //  core part, compute 2-e integrals
 //-----------------------------------------------
@@ -29,14 +49,19 @@ extern "C" void gpu_get_cshell_eri_(bool *deltaO, QUICKDouble* o)
 {
     PRINTDEBUG("BEGIN TO RUN GET ERI");
     COMPACT_O_TRACE("gpu_get_cshell_eri_: entry");
+#if defined(OSHELL)
     upload_sim_to_constant(gpu);
     COMPACT_O_TRACE("gpu_get_cshell_eri_: sim uploaded to constant memory");
     PRINTDEBUG("BEGIN TO RUN KERNEL");
-
-#if defined(OSHELL)
     get_oshell_eri(gpu);
 #else
-    get2e(gpu);
+    if (!cshell_eri_launched) {
+        upload_sim_to_constant(gpu);
+        COMPACT_O_TRACE("gpu_get_cshell_eri_: sim uploaded to constant memory");
+        PRINTDEBUG("BEGIN TO RUN KERNEL");
+        get2e(gpu);
+    }
+    cshell_eri_launched = false;
 #endif
 
     COMPACT_O_TRACE("gpu_get_cshell_eri_: 2e kernel returned");
