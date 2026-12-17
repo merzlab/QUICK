@@ -59,11 +59,11 @@ if(CUDA AND NOT HIP)
     if(CUDA_VERSION VERSION_LESS 8.0
         OR (CUDA_VERSION VERSION_GREATER_EQUAL 12.5
             AND CUDA_VERSION VERSION_LESS 13.0)
-        OR CUDA_VERSION VERSION_GREATER_EQUAL 13.4)
+        OR CUDA_VERSION VERSION_GREATER 13.3)
         message(FATAL_ERROR
             "CUDA ${CUDA_VERSION} is not supported by QUICK. "
             "Use CUDA >= 8.0 and <= 12.4.1 for Hopper and older GPUs, "
-            "or CUDA >= 13.0 and < 13.3 for Blackwell GPUs.")
+            "or CUDA >= 13.0 and <= 13.3 for Blackwell GPUs.")
     endif()
 
     set(QUICK_USER_ARCH "" CACHE STRING "Specify QUICK gpu architecture. Applicable for cuda and cudampi versions only. If empty, QUICK will be compiled for several architectures based on the CUDA toolkit version.")
