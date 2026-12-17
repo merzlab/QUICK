@@ -91,6 +91,50 @@ subroutine mfcc_local_guess(ierr)
 #endif
 
    !------------------------------------------------------------------!
+   ! The global basis offset of each MFCC block, taken from master.      !
+   !                                                                   !
+   ! These say where in the whole-molecule basis each fragment, cap and  !
+   ! connection block starts, so they are rank-independent by           !
+   ! definition. basis.f90 fills them during a readbasis pass, and       !
+   ! getMol's whole-molecule pass is supposed to leave every rank with   !
+   ! the same values. It does not: measured on trypsin/147 with 4 ranks,  !
+   !                                                                     !
+   !     sum(matombases)    master 4829, other ranks 252, 252, 264       !
+   !     sum(matombasescap) master  913, other ranks 251, 251, 263       !
+   !                                                                     !
+   ! i.e. every rank but master keeps whatever the LAST per-fragment     !
+   ! readbasis of mfcc_fragment_scf left behind -- fragment-local offsets !
+   ! of a different fragment on each rank, which is why the three wrong   !
+   ! values differ from each other.                                       !
+   !                                                                     !
+   ! The consequence is severe and was the bug being chased here. The     !
+   ! scatter below starts with "if (gbase .le. 0) return", so a block     !
+   ! whose offset was lost is dropped entirely: ranks 1-3 processed only  !
+   ! 9 of the 25 blocks, their share of PDCSub came out short, and the     !
+   ! assembled guess held 75.5% of the density it should (1336.0 against  !
+   ! 1770.1). From there the Fock matrix loses the cancellation between   !
+   ! Hcore and the two-electron term (sum|o| 5.5x the serial value), the  !
+   ! subsystem eigenvalues come out ~6x too large, the Fermi level lands  !
+   ! at -13.2 instead of -0.31, and the SCF takes 104 cycles instead of   !
+   ! 18 to recover.                                                       !
+   !                                                                     !
+   ! Broadcasting is the right repair rather than a patch: these are      !
+   ! global quantities that master demonstrably has right, and nothing    !
+   ! downstream can reconstruct them once a block has been dropped.       !
+   ! Sized with size() so this cannot drift from the allocations.         !
+   !___________________________________________________________________!
+#if defined(MPIV)
+   if (bMPI) then
+      call MPI_BCAST(matombases,    size(matombases),    mpi_integer, 0, quick_comm, mpi_err_local)
+      call MPI_BCAST(matombasescap, size(matombasescap), mpi_integer, 0, quick_comm, mpi_err_local)
+      if (kxiaoconnect .gt. 0) then
+         call MPI_BCAST(matombasesconi, size(matombasesconi), mpi_integer, 0, quick_comm, mpi_err_local)
+         call MPI_BCAST(matombasesconj, size(matombasesconj), mpi_integer, 0, quick_comm, mpi_err_local)
+      endif
+   endif
+#endif
+
+   !------------------------------------------------------------------!
    ! Bracket each subsystem's global basis functions.                   !
    !                                                                   !
    ! A subsystem's basis functions are not contiguous -- it is a set of !

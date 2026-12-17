@@ -99,8 +99,6 @@ subroutine electdiisdc(jscf,ierr)
    integer :: natt, iDataFile
    character(len=80) :: dataFileName = ''
    integer :: myrank, ifrag
-   ! TEMPORARY: checksums for the DBGDC diagnostic below. Delete with it.
-   double precision :: dbg_osum, dbg_odc, dbg_evl
 
    !---------------------------------------------------------------------------
    ! The purpose of this subroutine is to utilize Pulay's accelerated
