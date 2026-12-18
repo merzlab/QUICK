@@ -1148,7 +1148,7 @@ subroutine inidivcon(natomsaved)
    endif
 
    if (bMPI .and. idcdist_bad .eq. 1 .and. (quick_method%MP2 .or. &
-       quick_method%DCMP2only .or. quick_method%unrst)) then
+       quick_method%DCMP2only)) then
       if (master) then
          if (quick_method%MP2 .or. quick_method%DCMP2only) then
             call PrtErr(iOutFile,'DC-MP2 is not supported with distributed divide and conquer under MPI.')
