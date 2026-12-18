@@ -58,7 +58,8 @@ subroutine mfcc_local_guess(ierr)
                                  mfccdens, mfccdenscap, mfccdensconi, mfccdensconj, &
                                  mfccdenscon
 #if defined(MPIV)
-   use quick_mpi_module, only: quick_comm_rank
+   use quick_mpi_module, only: quick_comm_rank, quick_comm
+   use mpi
 #endif
    implicit none
 
@@ -71,6 +72,11 @@ subroutine mfcc_local_guess(ierr)
    ! Coverage counters, accumulated by mfcc_add_block_to_dc below. int64
    ! because at protein scale the element count passes 2^31.
    integer(kind=8) :: nelem_total, nelem_placed
+#if defined(MPIV)
+   ! Status for the single coverage reduction, kept separate from the module's
+   ! shared quick_mpi_error.
+   integer :: mpi_err_local
+#endif
 
    if (master) call PrtAct(iOutFile,"Begin subsystem-local MFCC initial guess")
 
@@ -82,6 +88,50 @@ subroutine mfcc_local_guess(ierr)
    nfrags = np
 #if defined(MPIV)
    if (bMPI) nfrags = mpi_dc_fragn(myrank)
+#endif
+
+   !------------------------------------------------------------------!
+   ! The global basis offset of each MFCC block, taken from master.      !
+   !                                                                   !
+   ! These say where in the whole-molecule basis each fragment, cap and  !
+   ! connection block starts, so they are rank-independent by           !
+   ! definition. basis.f90 fills them during a readbasis pass, and       !
+   ! getMol's whole-molecule pass is supposed to leave every rank with   !
+   ! the same values. It does not: measured on trypsin/147 with 4 ranks,  !
+   !                                                                     !
+   !     sum(matombases)    master 4829, other ranks 252, 252, 264       !
+   !     sum(matombasescap) master  913, other ranks 251, 251, 263       !
+   !                                                                     !
+   ! i.e. every rank but master keeps whatever the LAST per-fragment     !
+   ! readbasis of mfcc_fragment_scf left behind -- fragment-local offsets !
+   ! of a different fragment on each rank, which is why the three wrong   !
+   ! values differ from each other.                                       !
+   !                                                                     !
+   ! The consequence is severe and was the bug being chased here. The     !
+   ! scatter below starts with "if (gbase .le. 0) return", so a block     !
+   ! whose offset was lost is dropped entirely: ranks 1-3 processed only  !
+   ! 9 of the 25 blocks, their share of PDCSub came out short, and the     !
+   ! assembled guess held 75.5% of the density it should (1336.0 against  !
+   ! 1770.1). From there the Fock matrix loses the cancellation between   !
+   ! Hcore and the two-electron term (sum|o| 5.5x the serial value), the  !
+   ! subsystem eigenvalues come out ~6x too large, the Fermi level lands  !
+   ! at -13.2 instead of -0.31, and the SCF takes 104 cycles instead of   !
+   ! 18 to recover.                                                       !
+   !                                                                     !
+   ! Broadcasting is the right repair rather than a patch: these are      !
+   ! global quantities that master demonstrably has right, and nothing    !
+   ! downstream can reconstruct them once a block has been dropped.       !
+   ! Sized with size() so this cannot drift from the allocations.         !
+   !___________________________________________________________________!
+#if defined(MPIV)
+   if (bMPI) then
+      call MPI_BCAST(matombases,    size(matombases),    mpi_integer, 0, quick_comm, mpi_err_local)
+      call MPI_BCAST(matombasescap, size(matombasescap), mpi_integer, 0, quick_comm, mpi_err_local)
+      if (kxiaoconnect .gt. 0) then
+         call MPI_BCAST(matombasesconi, size(matombasesconi), mpi_integer, 0, quick_comm, mpi_err_local)
+         call MPI_BCAST(matombasesconj, size(matombasesconj), mpi_integer, 0, quick_comm, mpi_err_local)
+      endif
+   endif
 #endif
 
    !------------------------------------------------------------------!
@@ -216,11 +266,26 @@ subroutine mfcc_local_guess(ierr)
    !___________________________________________________________________!
    call dc_assemble_density(nelec_recovered)
 
+   ! One reduction, outside every loop, so its execution count cannot depend on
+   ! the data. nelem_total is NOT reduced: every rank walks every MFCC block,
+   ! so it already holds the global total. nelem_placed is what this rank
+   ! actually wrote and has to be combined.
+   !
+   ! The sum counts an element once per RANK that wrote it, because subsystems
+   ! overlap and the overlapping ones can sit on different ranks. It therefore
+   ! exceeds nelem_total on a healthy multi-rank run, and that is correct for
+   ! what it measures: writes performed, not unique elements reached. Reported
+   ! as placements for that reason, with no percentage -- the two numbers are
+   ! in different units.
+#if defined(MPIV)
+   if (bMPI) call MPI_ALLREDUCE(MPI_IN_PLACE, nelem_placed, 1, MPI_INTEGER8, &
+                                MPI_SUM, quick_comm, mpi_err_local)
+#endif
+
    if (master) then
       if (nelem_total .gt. 0) then
-         write(iOutFile,'(" MFCCDC guess: ",i12," of ",i12," block elements covered (",f6.2,"% dropped)")') &
-               nelem_placed, nelem_total, &
-               1.0d2*dble(nelem_total-nelem_placed)/dble(nelem_total)
+         write(iOutFile,'(" MFCCDC guess: ",i12," subsystem placements over ",i12, &
+               &" block elements")') nelem_placed, nelem_total
       endif
       if (nelem_placed .eq. 0) then
          call PrtWrn(iOutFile,'No part of the MFCC guess landed in any subsystem.')
@@ -278,9 +343,12 @@ subroutine mfcc_add_block_to_dc(dens, kblk, gbase, nlen, ioff, sgn)
    integer :: bitt, bifrag, bjtt, bjtt2, bitemp, bjtemp
    integer :: biatom, bjatom, bk1, bk2
    integer :: bia, bja, bifirst, bjfirst, bgend, biloc, bjloc
-   ! Which elements of this block found at least one subsystem. Subsystems
-   ! overlap by construction, so an element can be placed more than once and
-   ! has to be counted once; nlen is a per-fragment basis count, so this is
+   ! Which elements of this block this rank actually wrote into a subsystem.
+   ! Deliberately a record of what the scatter DID, not of what the partition
+   ! says it should have done: a block written to the wrong place shows up here
+   ! as a block that found no home, which is the whole point of the measurement.
+   ! Subsystems overlap, so an element can be written more than once and is
+   ! counted once per rank; nlen is a per-fragment basis count, so the mask is
    ! small and local regardless of system size.
    logical, allocatable :: placed(:,:)
 
@@ -320,7 +388,7 @@ subroutine mfcc_add_block_to_dc(dens, kblk, gbase, nlen, ioff, sgn)
                do bjtt2 = 1, dcsubn(bitt)
                   bjatom = dcsub(bitt,bjtt2)
                   bjfirst = quick_basis%first_basis_function(bjatom)
-                  if (dclogic(bitt,bjtt,bjtt2) .eq. 0) then
+                  if (dclogic(bjtt,bjtt2,bifrag) .eq. 0) then
                      do bjtemp = bjfirst, quick_basis%last_basis_function(bjatom)
                         bja = bjtemp - gbase + 1
                         if (bja .ge. 1 .and. bja .le. nlen) then
@@ -339,6 +407,10 @@ subroutine mfcc_add_block_to_dc(dens, kblk, gbase, nlen, ioff, sgn)
       enddo
    enddo
 
+   ! Counted here, not reduced here. A collective in a routine called once per
+   ! MFCC block would be the only one on this path whose execution count
+   ! depends on the data -- a deadlock waiting for the first rank that skips a
+   ! block. The single reduction sits after the block loops in the host.
    nelem_placed = nelem_placed + count(placed)
    deallocate(placed)
 

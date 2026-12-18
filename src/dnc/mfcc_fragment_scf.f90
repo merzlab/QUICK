@@ -38,7 +38,8 @@ subroutine mfcc_fragment_scf(ierr)
                                  mfccstart, mfccfinal, mfccstartcap, mfccfinalcap, &
                                  mfccstartconi, mfccfinalconi, mfccstartconj, mfccfinalconj, &
                                  mfccfinalcon, mfcccordcap, mfcccordconi, mfcccordconj, &
-                                 mfccdenscap, mfccdensconi, mfccdensconj, mfccdenscon
+                                 mfccdenscap, mfccdensconi, mfccdensconj, mfccdenscon, &
+                                 mfcc_cut_integral, mfcc_cut_prim, mfcc_cut_saved
    use quick_mpi_module, only: bMPI, master
 #ifdef MPIV
    use quick_mpi_module, only: quick_comm, quick_comm_rank, quick_comm_size, quick_mpi_error
@@ -85,6 +86,14 @@ subroutine mfcc_fragment_scf(ierr)
    ! same assumption holds.
    ! ---------------------------------------------------------------
    quick_method_save = quick_method
+   ! Published for mfcc_run_submol, which restores these two before every
+   ! fragment SCF. This save/restore of quick_method brackets the whole loop,
+   ! so it cannot by itself stop adjust_Cutoff's tightening from carrying from
+   ! one fragment to the next -- which under MPI makes each fragment's result
+   ! depend on the rank count. See quick_mfcc_module for the full note.
+   mfcc_cut_integral = quick_method%integralCutoff
+   mfcc_cut_prim     = quick_method%primLimit
+   mfcc_cut_saved    = .true.
    quick_molspec_save = quick_molspec
    natomsaved = natom
    MPIsaved = bMPI
@@ -486,6 +495,10 @@ subroutine mfcc_fragment_scf(ierr)
    natom = natomsaved
    xyz(1:3,1:natom) = xyzsaved
    quick_method = quick_method_save
+   ! The per-fragment cutoff restore belongs to this phase only; clear the flag
+   ! so mfcc_run_submol cannot reset cutoffs from a stale snapshot if it is ever
+   ! reached from anywhere else.
+   mfcc_cut_saved = .false.
    quick_molspec = quick_molspec_save
    bMPI = MPIsaved
 #ifdef MPIV
@@ -742,6 +755,7 @@ subroutine mfcc_run_submol(nat,cord,sym,icharge,iatstart,iatfinal,ibasstart,ibas
                                   nshell, nprim, jshell, jbasis, maxcontract, ncontract, &
                                   itype, aexp, dcoeff, alloc, dealloc, dc_eri_onthefly, &
                                   gpu_eri_onthefly
+   use quick_mfcc_module, only: mfcc_cut_integral, mfcc_cut_prim, mfcc_cut_saved
    implicit none
 
    integer, intent(in) :: nat, iatstart, iatfinal, icharge
@@ -751,6 +765,26 @@ subroutine mfcc_run_submol(nat,cord,sym,icharge,iatstart,iatfinal,ibasstart,ibas
    integer, intent(inout) :: ierr
 
    integer :: i
+
+   ! Every fragment starts from the integral cutoffs the input asked for, not
+   ! from whatever the previous fragment's SCF tightened them to.
+   !
+   ! adjust_Cutoff ratchets integralCutoff/primLimit down as an SCF converges
+   ! and never puts them back, and mfcc_fragment_scf's save/restore of
+   ! quick_method brackets the whole fragment loop rather than each fragment.
+   ! Serially that made fragment 1 run at the input cutoff and fragments 2..N at
+   ! the tightened one. Under MPI the fragments are dealt round-robin, so the
+   ! FIRST fragment on each rank ran loose and the rest tight -- i.e. which
+   ! fragment got which accuracy depended on the number of processes, and so did
+   ! mfccdens and the whole MFCC guess built from it. That is the mechanism
+   ! behind an MFCCDC run not reproducing its own serial result.
+   !
+   ! Restoring here, at the one place every fragment SCF passes through, makes
+   ! each fragment's converged density a pure function of that fragment.
+   if (mfcc_cut_saved) then
+      quick_method%integralCutoff = mfcc_cut_integral
+      quick_method%primLimit      = mfcc_cut_prim
+   endif
 
    ! Fragments differ in size, so the previous fragment's basis arrays must be
    ! released before readbasis rebuilds them. getmolsad gets away without this

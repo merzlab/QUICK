@@ -33,7 +33,7 @@ if(CUDA AND NOT HIP)
     #SM8.0 = A30, A100 (Ampere)
     set(SM80FLAGS -gencode arch=compute_80,code=sm_80)
     #SM7.5 = RTX20xx, RTX Titan, T4 and Quadro RTX (Turing)
-    set(SM75FLAGS -gencode arch=compute_75,code=sm_75)        
+    set(SM75FLAGS -gencode arch=compute_75,code=sm_75)
     #SM7.0 = V100 and Volta Geforce / GTX Ampere? (Volta)
     set(SM70FLAGS -gencode arch=compute_70,code=sm_70)
     #SM6.1 = GP106 = GTX-1070, GP104 = GTX-1080, GP102 = Titan-X[P] (Pascal)
@@ -59,11 +59,11 @@ if(CUDA AND NOT HIP)
     if(CUDA_VERSION VERSION_LESS 8.0
         OR (CUDA_VERSION VERSION_GREATER_EQUAL 12.5
             AND CUDA_VERSION VERSION_LESS 13.0)
-        OR CUDA_VERSION VERSION_GREATER_EQUAL 13.3)
+        OR CUDA_VERSION VERSION_GREATER 13.3)
         message(FATAL_ERROR
             "CUDA ${CUDA_VERSION} is not supported by QUICK. "
             "Use CUDA >= 8.0 and <= 12.4.1 for Hopper and older GPUs, "
-            "or CUDA >= 13.0 and < 13.3 for Blackwell GPUs.")
+            "or CUDA >= 13.0 and <= 13.3 for Blackwell GPUs.")
     endif()
 
     set(QUICK_USER_ARCH "" CACHE STRING "Specify QUICK gpu architecture. Applicable for cuda and cudampi versions only. If empty, QUICK will be compiled for several architectures based on the CUDA toolkit version.")
@@ -71,7 +71,7 @@ if(CUDA AND NOT HIP)
     # note: need -disable-optimizer-constants for sm <= 7.0
 
     if("${QUICK_USER_ARCH}" STREQUAL "")
-        
+
         # build for all supported CUDA versions
         if(${CUDA_VERSION} VERSION_EQUAL 7.5)
             message(STATUS "Configuring QUICK for SM3.0, SM3.5, SM3.7, SM5.0, SM5.2 and SM5.3")
@@ -86,8 +86,8 @@ if(CUDA AND NOT HIP)
             list(APPEND CUDA_NVCC_FLAGS ${SM30FLAGS} ${SM35FLAGS} ${SM37FLAGS} ${SM50FLAGS} ${SM52FLAGS} ${SM53FLAGS} ${SM60FLAGS} ${SM61FLAGS})
             list(APPEND CUDA_NVCC_FLAGS -DUSE_LEGACY_ATOMICS)
             set(DISABLE_OPTIMIZER_CONSTANTS TRUE)
-            
-        elseif((${CUDA_VERSION} VERSION_GREATER_EQUAL 9.0) AND (${CUDA_VERSION} VERSION_LESS 10.0)) 
+
+        elseif((${CUDA_VERSION} VERSION_GREATER_EQUAL 9.0) AND (${CUDA_VERSION} VERSION_LESS 10.0))
             message(STATUS "Configuring QUICK for SM3.0, SM3.5, SM3.7, SM5.0, SM5.2, SM5.3, SM6.0, SM6.1 and SM7.0")
             list(APPEND CUDA_NVCC_FLAGS ${SM30FLAGS} ${SM35FLAGS} ${SM37FLAGS} ${SM50FLAGS} ${SM52FLAGS} ${SM53FLAGS} ${SM60FLAGS} ${SM61FLAGS} ${SM70FLAGS})
             list(APPEND CUDA_NVCC_FLAGS -DUSE_LEGACY_ATOMICS)
@@ -115,13 +115,13 @@ if(CUDA AND NOT HIP)
             message(STATUS "Configuring QUICK for SM3.5, SM3.7, SM5.0, SM5.2, SM5.3, SM6.0, SM6.1, SM7.0, SM7.5, SM8.0, SM8.6, SM8.9 and SM9.0")
             list(APPEND CUDA_NVCC_FLAGS ${SM35FLAGS} ${SM37FLAGS} ${SM50FLAGS} ${SM52FLAGS} ${SM53FLAGS} ${SM60FLAGS} ${SM61FLAGS} ${SM70FLAGS} ${SM75FLAGS} ${SM80FLAGS} ${SM86FLAGS} ${SM89FLAGS} ${SM90FLAGS})
             list(APPEND CUDA_NVCC_FLAGS -DUSE_LEGACY_ATOMICS)
-            set(DISABLE_OPTIMIZER_CONSTANTS TRUE)          
-	    
+            set(DISABLE_OPTIMIZER_CONSTANTS TRUE)
+
 	elseif((${CUDA_VERSION} VERSION_GREATER_EQUAL 12.0) AND (${CUDA_VERSION} VERSION_LESS 12.5))
             message(STATUS "Configuring QUICK for SM5.0, SM5.2, SM5.3, SM6.0, SM6.1, SM7.0, SM7.5, SM8.0, SM8.6, SM8.9 and SM9.0")
             list(APPEND CUDA_NVCC_FLAGS ${SM50FLAGS} ${SM52FLAGS} ${SM53FLAGS} ${SM60FLAGS} ${SM61FLAGS} ${SM70FLAGS} ${SM75FLAGS} ${SM80FLAGS} ${SM86FLAGS} ${SM89FLAGS} ${SM90FLAGS})
             list(APPEND CUDA_NVCC_FLAGS -DUSE_LEGACY_ATOMICS)
-            set(DISABLE_OPTIMIZER_CONSTANTS TRUE)          
+            set(DISABLE_OPTIMIZER_CONSTANTS TRUE)
 
 	elseif((${CUDA_VERSION} VERSION_GREATER_EQUAL 13.0) AND (${CUDA_VERSION} VERSION_LESS_EQUAL 13.2))
             message(STATUS "Configuring QUICK for SM7.5, SM8.0, SM8.6, SM8.9, SM9.0, SM10.0, SM12.0, and SM12.1")
@@ -143,7 +143,7 @@ if(CUDA AND NOT HIP)
 	    if(ARCH STREQUAL "")
 		    continue()
 	    endif()
- 
+
 	    if(${ARCH} STREQUAL "kepler")
                 message(STATUS "Configuring QUICK for SM3.5")
                 list(APPEND CUDA_NVCC_FLAGS ${SM35FLAGS})
@@ -151,7 +151,7 @@ if(CUDA AND NOT HIP)
                 set(DISABLE_OPTIMIZER_CONSTANTS TRUE)
                 set(FOUND "TRUE")
             endif()
-                
+
             if(${ARCH} STREQUAL "maxwell")
                 message(STATUS "Configuring QUICK for SM5.0")
                 list(APPEND CUDA_NVCC_FLAGS ${SM50FLAGS})
@@ -166,7 +166,7 @@ if(CUDA AND NOT HIP)
                 set(DISABLE_OPTIMIZER_CONSTANTS TRUE)
                 set(FOUND "TRUE")
             endif()
-            
+
             if(${ARCH} STREQUAL "volta")
                 message(STATUS "Configuring QUICK for SM7.0")
                 list(APPEND CUDA_NVCC_FLAGS ${SM70FLAGS})
@@ -299,9 +299,9 @@ if(CUDA AND NOT HIP)
     else()
         message(STATUS "Checking CUDA and compiler versions -- compatibility unknown")
     endif()
-					
+
     set(CUDA_PROPAGATE_HOST_FLAGS FALSE)
-			
+
     #the same CUDA file is used for multiple targets in PMEMD, so turn this off
     set(CUDA_ATTACH_VS_BUILD_RULE_TO_CUDA_FILE FALSE)
 
@@ -342,7 +342,7 @@ if(CUDA AND NOT HIP)
     if(USE_LEGACY_ATOMICS)
         list(APPEND CUDA_NVCC_FLAGS -DUSE_LEGACY_ATOMICS)
     endif()
-	
+
     if(NOT INSIDE_AMBER)
 	# --------------------------------------------------------------------
 	# import a couple of CUDA libraries used by amber tools
@@ -497,7 +497,7 @@ if(HIP)
     if(ENABLEF)
         list(APPEND CUDA_NVCC_FLAGS -DGPU_SPDF)
     endif()
- 
+
     if(USE_LEGACY_ATOMICS)
         list(APPEND CUDA_NVCC_FLAGS -DUSE_LEGACY_ATOMICS)
     endif()

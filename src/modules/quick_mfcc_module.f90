@@ -46,6 +46,29 @@ module quick_mfcc_module
     ! one. mfcc_perm(new) = old index.
     logical :: mfcc_reordered = .false.
     integer, allocatable :: mfcc_perm(:)
+    !-----------------------------------------------------------------!
+    ! The integral cutoffs as the input left them, captured once by     !
+    ! mfcc_fragment_scf and restored by mfcc_run_submol before every     !
+    ! fragment SCF.                                                     !
+    !                                                                   !
+    ! adjust_Cutoff tightens quick_method%integralCutoff/primLimit as an !
+    ! SCF converges (1e-9 -> 1e-10 -> 1e-11) and never loosens them, and !
+    ! mfcc_fragment_scf's own save/restore of quick_method brackets the  !
+    ! WHOLE fragment loop rather than each fragment. So without this     !
+    ! every fragment but the first inherited the previous fragment's     !
+    ! tightened cutoffs -- and under MPI the fragments are dealt out     !
+    ! round-robin, so which fragment inherits what depends on the RANK    !
+    ! COUNT. That made mfccdens, and therefore the whole MFCC guess, a   !
+    ! function of how many processes the job was run with: the exact     !
+    ! symptom of "serial and parallel do not agree".                     !
+    !                                                                   !
+    ! Restoring them per fragment makes each fragment's converged density !
+    ! a pure function of that fragment, which is what both the serial and !
+    ! the parallel paths assume when they combine the blocks.             !
+    !_________________________________________________________________!
+    double precision :: mfcc_cut_integral = 0.0d0
+    double precision :: mfcc_cut_prim = 0.0d0
+    logical :: mfcc_cut_saved = .false.
     double precision, allocatable :: mfcccord(:,:,:)
     ! Scratch for printing one atom list (a dccore/dcbuffer1/dcsub row). Sized
     ! in inidivcon to natomt, the second dimension of those arrays, since a

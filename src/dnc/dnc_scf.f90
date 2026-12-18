@@ -99,8 +99,6 @@ subroutine electdiisdc(jscf,ierr)
    integer :: natt, iDataFile
    character(len=80) :: dataFileName = ''
    integer :: myrank, ifrag
-   ! TEMPORARY: checksums for the DBGDC diagnostic below. Delete with it.
-   double precision :: dbg_osum, dbg_odc, dbg_evl
 
    !---------------------------------------------------------------------------
    ! The purpose of this subroutine is to utilize Pulay's accelerated
@@ -741,7 +739,6 @@ endif
 
    call fermiSCF(efermi,jscf,fermi_ok)
 
-   if (master) then
       ! A failed Fermi search past the initial cycles means the density matrix is
       ! not converging onto the right electron count. Stop rather than iterate on
       ! a meaningless density; ALLOW_BAD_SCF overrides, as it does elsewhere.
@@ -751,6 +748,7 @@ endif
          if (allocated(alloperator)) deallocate(alloperator)
          return
       endif
+   if (master) then
 
       ! Now check for convergence. pchange is the max change
       ! and prms is the rms
@@ -1067,11 +1065,6 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
    if (bMPI) then
       myrank =quick_comm_rank
       call MPI_BCAST(quick_qm_struct%s,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
-!     already on each process
-!      call MPI_BCAST(eValDCSub,np*NNMax,mpi_double_precision,0,quick_comm,quick_mpi_error)
-!      call MPI_BCAST(coDCSub,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
-!      call MPI_BCAST(coDCSubtran,NNMax*NNMax*np,mpi_double_precision,0,quick_comm,quick_mpi_error)
-      call MPI_BARRIER(quick_comm,quick_mpi_error)
    endif
 #endif
 
@@ -1263,7 +1256,7 @@ subroutine fermiSCF(efermi,jscf,fermi_ok)
             Kstart2=0
             do jtt2=1,dcsubn(itt)
                Jblockatom=dcsub(itt,jtt2)
-               if(dclogic(itt,jtt,jtt2).eq.0)then
+               if(dclogic(jtt,jtt2,ifrag).eq.0)then
                   do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                      i = Kstart1+itemp-quick_basis%first_basis_function(Iblockatom)+1
                      j = Kstart2+jtemp-quick_basis%first_basis_function(Jblockatom)+1
@@ -1549,7 +1542,14 @@ subroutine dc_assemble_density(nelec_recovered)
             Kstart2=0
             do jtt2=1,dcsubn(itt)
                Jblockatom=dcsub(itt,jtt2)
-               if(dclogic(itt,jtt,jtt2).eq.0)then
+               ! dclogic is (ndcmax,ndcmax,nfrags): the two subsystem-local atom
+               ! positions first, this rank's fragment slot last. This read was
+               ! left at the old (itt,jtt,jtt2) order when the routine was
+               ! extracted out of fermiSCF, which is neither the right elements
+               ! nor in bounds -- itt runs to np against a first extent of
+               ! ndcmax, and jtt2 runs to dcsubn(itt) against a third extent of
+               ! nfrags. Every other reader already says (jtt,jtt2,ifrag).
+               if(dclogic(jtt,jtt2,ifrag).eq.0)then
                   do jtemp=quick_basis%first_basis_function(Jblockatom),quick_basis%last_basis_function(Jblockatom)
                      quick_qm_struct%dense(itemp,jtemp)= quick_qm_struct%dense(itemp,jtemp)+ &
                            invdcoverlap(Iblockatom,Jblockatom)* &

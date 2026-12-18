@@ -93,7 +93,7 @@ subroutine inidivcon(natomsaved)
   integer:: nlines = 0
   integer, PARAMETER :: ownmax = 15
   integer,dimension (ownmax) :: incore,inbuff ! Reads DNC files line by line
-  integer :: nfrags
+  integer :: nfrags,ifrag
   ! Reduced copies of the fragment distribution used only by the
   ! unsupported-combination check further down. Declared here rather than
   ! under a guard because the check is the only consumer either way.
@@ -319,6 +319,13 @@ subroutine inidivcon(natomsaved)
   allocate(kshellf(natom))
   ! not needed when the pair-list build screens on the DnC patterns
   if (dense_prim_tables) allocate(dcconnect(jshell,jshell))
+  ! Zeroed here, next to the allocate, because both are on the all-ranks path.
+  ! It used to be zeroed inside STEP 2's master-only block, which was fine
+  ! while STEP 3 (its only producer) was also master-only and the result was
+  ! broadcast. Now that STEP 3 runs everywhere and only SETS the connected
+  ! entries to 1, a zeroing that happened on master alone would leave every
+  ! other rank's unconnected entries at whatever allocate returned.
+  if (allocated(dcconnect)) dcconnect = 0
   if (quick_method%mp2) allocate(nelecmp2sub(np))
 
   !===================================================================
@@ -345,8 +352,8 @@ subroutine inidivcon(natomsaved)
         endif
      enddo
 
-     ! dcconnect : flag to show the connectivity of fragments
-     if (allocated(dcconnect)) dcconnect = 0
+     ! dcconnect : flag to show the connectivity of fragments.
+     ! Its zeroing moved up to the allocate, which is on the all-ranks path.
 
      ! divconmfcc and buffer2log : flag to show appliable method
      do i=1,np
@@ -889,58 +896,65 @@ subroutine inidivcon(natomsaved)
 
 #ifdef MPIV
   !-------------------MPI/ALL NODES------------------------------------
+  ! The fragment description, moved here from STEP 4's mpi_setup_inidivcon.
+  !
+  ! These are STEP 2's outputs and STEP 3's inputs. Distributing them here
+  ! rather than after STEP 3 lets STEP 3 run on every rank, which is what
+  ! removes its three outputs -- dcoverlap, invdcoverlap and dcconnect -- from
+  ! the wire entirely. That is the cheaper direction by a wide margin, because
+  ! those three are the quadratic ones:
+  !
+  !   sent now (STEP 2's outputs)  : 16*np*natomt + 26*np + 8*natom  bytes
+  !   no longer sent (STEP 3's)    : 12*natomt^2 + 4*jshell^2        bytes
+  !
+  ! At the scale the DnC comments already quote for this code (np~3151,
+  ! natomt=11608) the second line is ~1.6 GB of dcoverlap/invdcoverlap alone,
+  ! against ~585 MB for the first -- and the first was being sent anyway, just
+  ! later. Nothing new goes on the wire here; something large stops going.
+  ! Recomputing STEP 3 on every rank is pure local integer/divide work over
+  ! the same arrays, once per job.
   if (bMPI) then
      call MPI_BCAST(np,1,mpi_integer,0,quick_comm,quick_mpi_error)
      call MPI_BCAST(NNmax,1,mpi_integer,0,quick_comm,quick_mpi_error)
      call MPI_BCAST(ndcmax,1,mpi_integer,0,quick_comm,quick_mpi_error)
+
+     ! Shell ranges per atom (STEP 2 builds them from quick_basis).
+     call MPI_BCAST(kshells,natom,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(kshellf,natom,mpi_integer,0,quick_comm,quick_mpi_error)
+
+     ! Core/buffer/subsystem atom lists. Sized (np,natomt) with the
+     ! PRE-elimination np, which is what npsaved holds -- np itself has since
+     ! been reduced by elimination, so it must not be used for these counts.
+     call MPI_BCAST(dccore,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(dcbuffer1,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(dcbuffer2,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(dcsub,npsaved*natomt,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(dccoren,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(dcbuffer1n,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(dcbuffer2n,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(dcsubn,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(nbasisdc,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
+     call MPI_BCAST(nelecdcsub,npsaved,mpi_integer,0,quick_comm,quick_mpi_error)
+
      call MPI_BARRIER(quick_comm,quick_mpi_error)
   endif
   !-------------------END MPI/ALL NODES--------------------------------
 #endif
 
-  ! dclogic(itt,.,.) only ever holds a flag between two atoms that are both in
-  ! fragment itt's own dcsub list (see the local-index fix in the "block and
-  ! find connection matrix" loop below), so ndcmax -- the true largest
-  ! fragment, now known on every rank -- is the exact bound, not a guess.
-  ! Every rank allocates here (not just master): the broadcast above makes
-  ! ndcmax available everywhere, and STEP 4 below broadcasts dclogic's actual
-  ! contents the same way as every other per-fragment array.
-  allocate(dclogic(np,ndcmax,ndcmax))
-
-!  allocate(Odcsub(NNmax,NNmax,np))
-!  allocate(Onedcsub(NNmax,NNmax,np))
-!  allocate(Pdcsub(NNmax,NNmax,np))
-!  allocate(Pdcsubtran(NNmax,NNmax,np))
-!  allocate(Xdcsub(NNmax,NNmax,np))
-!  allocate(Smatrixdcsub(NNmax,NNmax,np))
-!  allocate(evaldcsub(NNmax,np))
-!  allocate(codcsub(NNmax,NNmax,np))
-!  allocate(codcsubtran(NNmax,NNmax,np))
-
-  ! NOTE: the PDCSub / PDCSubtran zeroing that upstream put here has moved
-  ! down to the allocation block below. It arrived in the merge sitting
-  ! directly after upstream's "allocate(Pdcsub(np,NNmax,NNmax))" on this line,
-  ! but those allocations are now deferred until nfrags is known, so leaving
-  ! the zeroing here assigned to two unallocated allocatables.
-
-   if (quick_method%UNRST) then
-      ! Moved below, next to the alpha set: these are sized by this rank's
-      ! fragment count, which is not known until mpi_setup_inidivcon has run.
-!      allocate(evalbdcsub(NNmax,np))
-!      allocate(Obdcsub(NNmax,NNmax,np))
-!      allocate(Pbdcsub(NNmax,NNmax,np))
-!      allocate(Pbdcsubtran(NNmax,NNmax,np))
-!      allocate(cobdcsub(NNmax,NNmax,np))
-!      allocate(cobdcsubtran(NNmax,NNmax,np))
-   endif
-
   !===================================================================
   ! STEP 3. Set varibles since we know everything about fragment
   !===================================================================
 
-  !-------------------MPI/MASTER---------------------------------------
-  masterwork_inidivcon_setvar: if (master) then
-     !--------------------End MPI/MASTER---------------------------------
+  !-------------------MPI/ALL NODES------------------------------------
+  ! Runs on EVERY rank now, not just master. Every input it reads was
+  ! broadcast immediately above, and its three outputs -- dcoverlap,
+  ! invdcoverlap and dcconnect -- are each quadratic (natomt^2, natomt^2,
+  ! jshell^2), so recomputing them locally is far cheaper than sending them.
+  ! The work is a handful of integer passes plus one divide per atom pair.
+  !
+  ! The if(master) that used to be here was also why dcoverlap/invdcoverlap/
+  ! dcconnect had to be on the wire at all; STEP 4 no longer carries them.
+     !--------------------End MPI/ALL NODES-------------------------------
 
      !-----------------------------------------------------------------
      ! Fisrt, is overlap. Notice, it's not overlap integral
@@ -969,7 +983,9 @@ subroutine inidivcon(natomsaved)
      ! to handle an error which is overlap(i,j) not equals to overlap (j,i)
      do i=1,natomt
         do j=1,natomt
-           if(dcoverlap(i,j).ne.dcoverlap(j,i))then
+           ! master only: every rank now computes the same dcoverlap, so an
+           ! unguarded print would repeat this line once per rank.
+           if(dcoverlap(i,j).ne.dcoverlap(j,i).and.master)then
               print*,'error',dcoverlap(i,j),i,j
            endif
         enddo
@@ -987,29 +1003,11 @@ subroutine inidivcon(natomsaved)
      enddo
 
      ! try to block and find connection matrix
-     do kk=1,np
-        do i=1,dcsubn(kk)
-           do j=1,dcsubn(kk)
-              dclogic(kk,i,j)=0
-           enddo
-        enddo
-     enddo
-
      do itt=1,np
         do jtt=1,dcsubn(itt)
            Iblockatom=dcsub(itt,jtt)
            do jtt2=1,dcsubn(itt)
               Jblockatom=dcsub(itt,jtt2)
-              do m1=1,dcbuffer1n(itt)
-                 m10=dcbuffer1(itt,m1)
-                 do m2=1,dcbuffer1n(itt)
-                    m20=dcbuffer1(itt,m2)
-                    if(Iblockatom.eq.m10.and.Jblockatom.eq.m20)then
-                       dclogic(itt,jtt,jtt2)=1
-                    endif
-                 enddo
-              enddo
-
               if (allocated(dcconnect)) then
                  do itemp=kshells(Iblockatom),kshellf(Iblockatom)
                     do jtemp=kshells(Jblockatom),kshellf(Jblockatom)
@@ -1022,9 +1020,7 @@ subroutine inidivcon(natomsaved)
         enddo
      enddo
 
-     !-------------------MPI/MASTER---------------------------------------
-  endif masterwork_inidivcon_setvar
-  !--------------------End MPI/MASTER----------------------------------
+     !-------------------END MPI/ALL NODES--------------------------------
 
   !===================================================================
   ! STEP 4. broadcast all the info and variables to other nodes
@@ -1064,6 +1060,34 @@ subroutine inidivcon(natomsaved)
    allocate(Smatrixdcsub(NNmax,NNmax,nfrags))
    allocate(evaldcsub(NNmax,nfrags))
    allocate(Onedcsub(NNmax,NNmax,nfrags))
+   allocate(dclogic(ndcmax,ndcmax,nfrags))
+
+   dclogic(:,:,:)=0
+
+   do ifrag=1,nfrags
+      itt = ifrag
+#ifdef MPIV
+      if (bMPI) then
+         itt = mpi_dc_frag(quick_comm_rank, ifrag)
+      endif
+#endif
+      do jtt=1,dcsubn(itt)
+         Iblockatom=dcsub(itt,jtt)
+         do jtt2=1,dcsubn(itt)
+            Jblockatom=dcsub(itt,jtt2)
+            do m1=1,dcbuffer1n(itt)
+               m10=dcbuffer1(itt,m1)
+               do m2=1,dcbuffer1n(itt)
+                  m20=dcbuffer1(itt,m2)
+                  if(Iblockatom.eq.m10.and.Jblockatom.eq.m20)then
+                     dclogic(jtt,jtt2,ifrag)=1
+                  endif
+               enddo
+            enddo
+         enddo
+      enddo
+   enddo
+
 
    ! Zero the per-fragment density. The plain path overwrites every element it
    ! ever reads before reading it, so this changes nothing there. Under
@@ -1124,24 +1148,16 @@ subroutine inidivcon(natomsaved)
    endif
 
    if (bMPI .and. idcdist_bad .eq. 1 .and. (quick_method%MP2 .or. &
-       quick_method%DCMP2only .or. quick_method%unrst)) then
+       quick_method%DCMP2only)) then
       if (master) then
          if (quick_method%MP2 .or. quick_method%DCMP2only) then
             call PrtErr(iOutFile,'DC-MP2 is not supported with distributed divide and conquer under MPI.')
             write(iOutfile,'("          calmp2divcon reads COdcsub and eValDCSub for every subsystem,")')
-            write(iOutfile,'("          but the rank holding the fewest has ",i6," of ",i6,".")') nfrags_min, np
+            write(iOutfile,'("          but this rank only holds ",i6," of ",i6,".")') nfrags, np
             write(iOutfile,'("          Run DC-MP2 on a single MPI rank, or gather those two arrays")')
             write(iOutfile,'("          before calmp2divcon and distribute its own subsystem loop.")')
-         else
-            call PrtErr(iOutFile,'Open-shell divide and conquer is not supported with distributed arrays under MPI.')
-            write(iOutfile,'("          uelectdiisdc (dnc_uscf.f90:258-969) is still entirely inside")')
-            write(iOutfile,'("          if(master) and indexes ODCSub, XDCSub, coDCSub and eValDCSub with")')
-            write(iOutfile,'("          the global subsystem number over do itt = 1, np, but the rank")')
-            write(iOutfile,'("          holding the fewest has ",i6," of ",i6,".")') nfrags_min, np
-            write(iOutfile,'("          Run UHF/UKS divide and conquer on a single MPI rank until")')
-            write(iOutfile,'("          dnc_uscf.f90 gets the same treatment as dnc_scf.f90.")')
+            call quick_exit(iOutFile,1)
          endif
-         call flush(iOutFile)
       endif
       ! Hold every rank until master's message is on disk. quick_exit calls
       ! mpi_abort, which would otherwise be free to tear master down in the

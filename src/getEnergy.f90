@@ -210,6 +210,24 @@ subroutine getEnergy(isGuess, ierr)
       call MPI_BCAST(quick_qm_struct%s,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(quick_qm_struct%x,nbasis*NBSuse,mpi_double_precision,0,quick_comm,quick_mpi_error)
       call MPI_BCAST(quick_qm_struct%Ecore,1,mpi_double_precision,0,quick_comm,quick_mpi_error)
+
+      ! The density, which the master-only block above can have rewritten.
+      !
+      ! Two things in it replace %dense outright: mfcc_purify_density under
+      ! MFCCPURE, and the Lowdin idempotency projection under SADMO. Neither
+      ! was ever distributed, so every rank but master carried on with the
+      ! unprojected guess -- and PDCDivided below runs on ALL ranks and slices
+      ! each rank's OWN %dense into its PDCSub, so the subsystem densities the
+      ! ranks start from disagreed with master's.
+      !
+      ! Broadcast unconditionally rather than only for those two keywords: this
+      ! is the point at which the initial density is supposed to be settled and
+      ! agreed on, and nbasis^2 doubles once per job is not worth gating. It is
+      ! also a no-op whenever master did not touch %dense, since every rank then
+      ! already holds the same values.
+      call MPI_BCAST(quick_qm_struct%dense,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
+      if (quick_method%UNRST) &
+         call MPI_BCAST(quick_qm_struct%denseb,nbasis*nbasis,mpi_double_precision,0,quick_comm,quick_mpi_error)
    endif
    !-------------- END MPI / ALL NODES ------------------------------
 #endif
